@@ -2,9 +2,10 @@
 
 **Os 10 mais assistidos hoje, e onde assistir.**
 
-Aplicativo web mobile-first (PWA) em português do Brasil que exibe diariamente os 10 filmes e as 10 séries mais assistidos no Brasil na Netflix, Prime Video, Apple TV e Paramount.
+Aplicativo web mobile-first (PWA) em português do Brasil com capas oficiais via TMDB e rankings diários (Netflix, Prime Video, Apple TV e Paramount).
 
-## Publicação na Vercel
-1. Suba esta pasta para um repositório no GitHub.
-2. Importe o repositório na Vercel (`Add New > Project`).
-3. (Opcional) Adicione `TMDB_API_KEY` nas variáveis de ambiente da Vercel para enriquecer os metadados automaticamente às 06:00 (Horário de Brasília).
+## Ativando capas reais do TMDB na Vercel
+1. Crie sua chave gratuita em `themoviedb.org` > Configurações > API.
+2. Na Vercel, acesse **Settings > Environment Variables**.
+3. Adicione `VITE_TMDB_API_KEY` com o valor da sua chave e faça **Redeploy**.
+4. Também é possível colar a chave direto no app na aba **Plataformas**.

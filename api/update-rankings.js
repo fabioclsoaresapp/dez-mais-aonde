@@ -1,8 +1,8 @@
 // Endpoint automático diário (Vercel Cron às 09:00 UTC = 06:00 Horário de Brasília)
-// Cruza metadados do TMDB + rankings Brasil (FlixPatrol / JustWatch) com fallback resiliente.
+// Cruza metadados e capas do TMDB + rankings Brasil (FlixPatrol / JustWatch) com fallback resiliente.
 
 export default async function handler(req, res) {
-  const TMDB_API_KEY = process.env.TMDB_API_KEY || '';
+  const TMDB_API_KEY = process.env.TMDB_API_KEY || process.env.VITE_TMDB_API_KEY || '';
   const FLIXPATROL_API_KEY = process.env.FLIXPATROL_API_KEY || '';
 
   const nowBrasilia = new Date().toLocaleString('pt-BR', {

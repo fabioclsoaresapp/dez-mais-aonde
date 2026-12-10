@@ -1,4 +1,4 @@
-const CACHE_NAME = 'dez-mais-aonde-pwa-v1';
+const CACHE_NAME = 'dez-mais-aonde-pwa-v2';
 const ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
