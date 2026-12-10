@@ -4,8 +4,8 @@
   "description": "Os 10 mais assistidos hoje no Brasil e onde assistir.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#020617",
-  "theme_color": "#0F172A",
+  "background_color": "#09090B",
+  "theme_color": "#09090B",
   "orientation": "portrait",
   "icons": [
     {
