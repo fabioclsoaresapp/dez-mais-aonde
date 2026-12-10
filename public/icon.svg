@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <rect width="128" height="128" rx="30" fill="#0F172A"/>
+  <rect x="10" y="10" width="108" height="108" rx="22" stroke="#F59E0B" stroke-width="4"/>
+  <text x="64" y="64" text-anchor="middle" font-size="38" font-weight="900" fill="#F59E0B" font-family="sans-serif">TOP 10</text>
+  <polygon points="54,78 80,92 54,106" fill="#22C55E"/>
+</svg>
