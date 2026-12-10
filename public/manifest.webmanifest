@@ -1,7 +1,7 @@
 {
   "name": "Dez Mais Aonde",
   "short_name": "Dez Mais",
-  "description": "Os 10 mais assistidos hoje no Brasil e onde assistir.",
+  "description": "Populares no Brasil hoje e onde assistir.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#09090B",
