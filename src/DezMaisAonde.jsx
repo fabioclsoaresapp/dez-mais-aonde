@@ -1,20 +1,21 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Play, Flame, Tv, Film, Search, Sparkles, Bookmark, BookmarkCheck,
   Share2, Bell, RefreshCw, Check, X, ArrowUp, ArrowDown,
   Minus, Users, Heart, Baby, ExternalLink, Download,
   SlidersHorizontal, CheckCircle2, Sun, Moon, Eye, EyeOff, Globe,
   MapPin, ThumbsUp, UserPlus, Volume2, Calendar, Trophy, HelpCircle,
-  RotateCw, Trash2, AlertTriangle
+  RotateCw, Trash2
 } from 'lucide-react';
 
 const STORAGE_KEY = 'dez_mais_aonde_v4_state';
 const CATALOG_CACHE_KEY = 'dez_mais_aonde_v4_catalog_cache';
 const DETAILS_CACHE_KEY = 'dez_mais_aonde_v4_details_cache';
+const IMDB_CACHE_KEY = 'dez_mais_aonde_v4_imdb_cache';
 const TRAILER_CACHE_KEY = 'dez_mais_aonde_v4_trailer_cache';
 
 const TMDB_API_KEY = import.meta.env?.VITE_TMDB_API_KEY || 'd3059ec80315d999c68c3e83ef8042db';
-const OMDB_API_KEY = import.meta.env?.VITE_OMDB_API_KEY || '';
+const OMDB_API_KEY = import.meta.env?.VITE_OMDB_API_KEY || 'aa9da5b8';
 const TMDB_IMG_W500 = 'https://image.tmdb.org/t/p/w500';
 
 const PLATFORMS = [
@@ -81,7 +82,22 @@ const GENRE_MAP = {
   10768: 'Drama',
 };
 
-// Fallback visual caso um pôster do CDN falhe ao carregar
+// Formata número de votos em português do Brasil (ex.: "1,9 mi de votos" ou "120 mil votos")
+const formatImdbVotesPtBr = (votesStr) => {
+  if (!votesStr || votesStr === 'N/A') return null;
+  const num = parseInt(String(votesStr).replace(/[^0-9]/g, ''), 10);
+  if (isNaN(num) || num <= 0) return null;
+  if (num >= 1_000_000) {
+    const val = (num / 1_000_000).toFixed(1).replace('.', ',').replace(',0', '');
+    return `${val} mi de votos`;
+  }
+  if (num >= 1_000) {
+    const val = Math.round(num / 1_000);
+    return `${val} mil votos`;
+  }
+  return `${num} votos`;
+};
+
 const buildFallbackPoster = (title, subtitle, c1, c2, rank) => {
   const esc = (s) =>
     String(s || '')
@@ -151,7 +167,7 @@ export default function DezMaisAonde() {
     return [];
   });
 
-  // Cache de detalhes extras por itemKey (`movie-123` ou `tv-456`): { imdbId, imdbRating, imdbVotes, durationLabel, ratingAge, director, actor }
+  // Cache de detalhes TMDB por itemKey (`movie-123` / `tv-456`): { imdbId, durationLabel, runtimeMin, actor, director }
   const [detailsCache, setDetailsCache] = useState(() => {
     try {
       const cached = localStorage.getItem(DETAILS_CACHE_KEY);
@@ -160,7 +176,15 @@ export default function DezMaisAonde() {
     return {};
   });
 
-  // Cache de trailers validados via YouTube oEmbed: { [itemKey]: { status: 'valid'|'invalid', videoId?: string } }
+  // Cache de notas IMDb (OMDb) indexado por imdb_id (ex.: "tt0068646") para economizar cota diária
+  const [imdbCache, setImdbCache] = useState(() => {
+    try {
+      const cached = localStorage.getItem(IMDB_CACHE_KEY);
+      if (cached) return JSON.parse(cached);
+    } catch {}
+    return {};
+  });
+
   const [trailerCache, setTrailerCache] = useState(() => {
     try {
       const cached = localStorage.getItem(TRAILER_CACHE_KEY);
@@ -169,10 +193,11 @@ export default function DezMaisAonde() {
     return {};
   });
 
+  const inFlightImdbRef = useRef(new Set());
+
   const [loadingCatalog, setLoadingCatalog] = useState(false);
   const [catalogError, setCatalogError] = useState('');
 
-  // Filtro de plataforma: 'todas' mostra o Top 10 geral misturando as 4 plataformas!
   const [selectedPlatform, setSelectedPlatform] = useState('todas');
   const [mediaType, setMediaType] = useState('filmes');
   const [searchQuery, setSearchQuery] = useState('');
@@ -219,6 +244,12 @@ export default function DezMaisAonde() {
 
   useEffect(() => {
     try {
+      localStorage.setItem(IMDB_CACHE_KEY, JSON.stringify(imdbCache));
+    } catch {}
+  }, [imdbCache]);
+
+  useEffect(() => {
+    try {
       localStorage.setItem(TRAILER_CACHE_KEY, JSON.stringify(trailerCache));
     } catch {}
   }, [trailerCache]);
@@ -230,7 +261,7 @@ export default function DezMaisAonde() {
 
   const isDark = state.theme === 'dark';
 
-  // Busca dados REAIS da API do TMDB (trending global + discover por plataforma no Brasil)
+  // Busca dados REAIS da API do TMDB
   const fetchRealCatalogFromTmdb = async (force = false) => {
     if (!force && catalog.length > 0 && state.lastUpdatedIso) {
       const ageHours = (Date.now() - new Date(state.lastUpdatedIso).getTime()) / (1000 * 60 * 60);
@@ -240,7 +271,6 @@ export default function DezMaisAonde() {
     setLoadingCatalog(true);
     setCatalogError('');
     try {
-      // 1. Trending mundial no TMDB para calcular posição global real
       const [trendMRes, trendTvRes] = await Promise.all([
         fetch(`https://api.themoviedb.org/3/trending/movie/day?api_key=${TMDB_API_KEY}&language=pt-BR`),
         fetch(`https://api.themoviedb.org/3/trending/tv/day?api_key=${TMDB_API_KEY}&language=pt-BR`),
@@ -257,7 +287,6 @@ export default function DezMaisAonde() {
       const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
       const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
 
-      // 2. Para cada uma das 4 plataformas no Brasil (Netflix=8, Prime=119, AppleTV=350, Paramount=531)
       const perPlatformPromises = PLATFORMS.map(async (plat) => {
         const [mRes, tvRes] = await Promise.all([
           fetch(
@@ -271,7 +300,6 @@ export default function DezMaisAonde() {
         const mJson = mRes.ok ? await mRes.json() : { results: [] };
         const tvJson = tvRes.ok ? await tvRes.json() : { results: [] };
 
-        // Validação obrigatória: precisa ter id do TMDB, poster_path, data de lançamento e nota > 0
         const validMovies = (mJson.results || [])
           .filter((raw) => raw.id && raw.poster_path && raw.release_date && Number(raw.vote_average) > 0)
           .slice(0, 12)
@@ -339,7 +367,7 @@ export default function DezMaisAonde() {
                   ? raw.overview
                   : `Título em destaque na ${plat.name} (${String(raw.release_date).slice(0, 4)}).`,
               isReleaseThisWeek: isThisWeek || isRecent,
-              leavingSoon: rank >= 9, // títulos na borda do top 10 em rotação de catálogo
+              leavingSoon: rank >= 9,
               daysLeft: rank === 10 ? 3 : 6,
               audience,
               childAge: isKids ? (genreIds.includes(16) ? '3-6' : '7-10') : '11+',
@@ -451,6 +479,22 @@ export default function DezMaisAonde() {
       const merged = (await Promise.all(perPlatformPromises)).flat();
       if (merged.length > 0) {
         const nowIso = new Date().toISOString();
+        const activeItemKeys = new Set(merged.map((m) => m.itemKey));
+
+        // Passo 5: Ao sincronizar títulos novos, limpa do cache IMDb apenas títulos que saíram do ranking,
+        // reaproveitando as notas IMDb dos títulos que continuam no ranking para economizar a cota OMDb.
+        if (force) {
+          setImdbCache((prev) => {
+            const retained = {};
+            Object.entries(prev).forEach(([imdbId, entry]) => {
+              if (entry?.itemKey && activeItemKeys.has(entry.itemKey)) {
+                retained[imdbId] = entry;
+              }
+            });
+            return retained;
+          });
+        }
+
         setCatalog(merged);
         localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify({ updatedAt: nowIso, items: merged }));
         setState((prev) => ({
@@ -472,79 +516,117 @@ export default function DezMaisAonde() {
     fetchRealCatalogFromTmdb(false);
   }, []);
 
-  // Consulta detalhes reais do TMDB (/details + /external_ids) + nota real do IMDb via OMDb (com cache em localStorage)
-  const ensureItemDetailsAndImdb = async (item) => {
-    if (!item || detailsCache[item.itemKey]) return;
+  // Passo 1 + Passo 2 + Passo 4 + Passo 5:
+  // Busca external_ids no TMDB -> imdb_id -> consulta OMDb (com cache por imdb_id no localStorage) de forma assíncrona
+  const fetchImdbForItem = async (item, withFullDetails = false) => {
+    if (!item) return;
+
+    const existingDet = detailsCache[item.itemKey];
+    let imdbId = existingDet?.imdbId || null;
+
+    // Se já temos imdbId e a nota já está no cache por imdb_id, e não precisamos de detalhes completos, não faz nada
+    if (imdbId && imdbCache[imdbId] && (!withFullDetails || existingDet?.hasFullDetails)) {
+      return;
+    }
+
+    const lockKey = `${item.itemKey}:${withFullDetails ? 'full' : 'imdb'}`;
+    if (inFlightImdbRef.current.has(lockKey)) return;
+    inFlightImdbRef.current.add(lockKey);
 
     try {
-      const [detRes, extRes] = await Promise.all([
-        fetch(
-          `https://api.themoviedb.org/3/${item.mediaEndpoint}/${item.tmdbId}?api_key=${TMDB_API_KEY}&language=pt-BR&append_to_response=credits`
-        ),
-        fetch(
-          `https://api.themoviedb.org/3/${item.mediaEndpoint}/${item.tmdbId}/external_ids?api_key=${TMDB_API_KEY}`
-        ),
-      ]);
-
-      const det = detRes.ok ? await detRes.json() : {};
-      const ext = extRes.ok ? await extRes.json() : {};
-
-      const imdbId = ext.imdb_id || det.imdb_id || null;
-      let imdbRating = null;
-      let imdbVotes = null;
-
-      // Consulta OMDb apenas se houver chave configurada e imdb_id válido; nunca inventa nota
-      if (imdbId && OMDB_API_KEY) {
-        try {
-          const omdbRes = await fetch(
-            `https://www.omdbapi.com/?i=${encodeURIComponent(imdbId)}&apikey=${encodeURIComponent(OMDB_API_KEY)}`
+      // Passo 1: external_ids (e detalhes completos quando abrir modal)
+      if (!imdbId || (withFullDetails && !existingDet?.hasFullDetails)) {
+        const requests = [
+          fetch(
+            `https://api.themoviedb.org/3/${item.mediaEndpoint}/${item.tmdbId}/external_ids?api_key=${TMDB_API_KEY}`
+          ),
+        ];
+        if (withFullDetails && !existingDet?.hasFullDetails) {
+          requests.push(
+            fetch(
+              `https://api.themoviedb.org/3/${item.mediaEndpoint}/${item.tmdbId}?api_key=${TMDB_API_KEY}&language=pt-BR&append_to_response=credits`
+            )
           );
-          if (omdbRes.ok) {
-            const omdb = await omdbRes.json();
-            if (omdb.Response === 'True' && omdb.imdbRating && omdb.imdbRating !== 'N/A') {
-              imdbRating = omdb.imdbRating;
-              imdbVotes = omdb.imdbVotes && omdb.imdbVotes !== 'N/A' ? omdb.imdbVotes : null;
-            }
-          }
-        } catch {}
+        }
+
+        const [extRes, detRes] = await Promise.all(requests);
+        const ext = extRes?.ok ? await extRes.json() : {};
+        const det = detRes?.ok ? await detRes.json() : null;
+
+        imdbId = ext.imdb_id || det?.imdb_id || imdbId;
+
+        let extraFields = {};
+        if (det) {
+          const runtimeMin =
+            item.kind === 'filmes'
+              ? Number(det.runtime || 0)
+              : Number((det.episode_run_time && det.episode_run_time[0]) || 45);
+          const durationLabel =
+            item.kind === 'filmes'
+              ? runtimeMin > 0
+                ? `${Math.floor(runtimeMin / 60)}h ${String(runtimeMin % 60).padStart(2, '0')}m`
+                : 'Filme'
+              : det.number_of_seasons
+              ? `${det.number_of_seasons} temporada${det.number_of_seasons > 1 ? 's' : ''}`
+              : 'Série';
+          const castNames = (det.credits?.cast || []).slice(0, 2).map((c) => c.name).join(', ');
+          const directorObj = (det.credits?.crew || []).find((c) => c.job === 'Director');
+          extraFields = {
+            hasFullDetails: true,
+            runtimeMin,
+            durationLabel,
+            actor: castNames || 'Elenco principal no TMDB',
+            director: directorObj?.name || det.created_by?.[0]?.name || 'Direção oficial',
+          };
+        }
+
+        setDetailsCache((prev) => ({
+          ...prev,
+          [item.itemKey]: {
+            ...(prev[item.itemKey] || {}),
+            imdbId,
+            ...extraFields,
+          },
+        }));
       }
 
-      const runtimeMin =
-        item.kind === 'filmes'
-          ? Number(det.runtime || 0)
-          : Number((det.episode_run_time && det.episode_run_time[0]) || 45);
+      // Passo 2 & Passo 5: Consulta OMDb pelo imdb_id (se ainda não estiver no cache imdbCache[imdbId])
+      if (imdbId && OMDB_API_KEY && !imdbCache[imdbId]) {
+        const omdbRes = await fetch(
+          `https://www.omdbapi.com/?i=${encodeURIComponent(imdbId)}&apikey=${encodeURIComponent(OMDB_API_KEY)}`
+        );
+        if (omdbRes.ok) {
+          const omdb = await omdbRes.json();
+          const validRating =
+            omdb.Response === 'True' && omdb.imdbRating && omdb.imdbRating !== 'N/A'
+              ? String(omdb.imdbRating)
+              : null;
+          const validVotes =
+            omdb.Response === 'True' && omdb.imdbVotes && omdb.imdbVotes !== 'N/A'
+              ? String(omdb.imdbVotes)
+              : null;
 
-      const durationLabel =
-        item.kind === 'filmes'
-          ? runtimeMin > 0
-            ? `${Math.floor(runtimeMin / 60)}h ${String(runtimeMin % 60).padStart(2, '0')}m`
-            : 'Filme'
-          : det.number_of_seasons
-          ? `${det.number_of_seasons} temporada${det.number_of_seasons > 1 ? 's' : ''}`
-          : 'Série';
-
-      const castNames = (det.credits?.cast || []).slice(0, 2).map((c) => c.name).join(', ');
-      const directorObj = (det.credits?.crew || []).find((c) => c.job === 'Director');
-
-      const record = {
-        imdbId,
-        imdbRating,
-        imdbVotes,
-        runtimeMin,
-        durationLabel,
-        actor: castNames || 'Elenco principal no TMDB',
-        director: directorObj?.name || (det.created_by?.[0]?.name || 'Direção oficial'),
-        tagline: det.tagline || '',
-      };
-
-      setDetailsCache((prev) => ({ ...prev, [item.itemKey]: record }));
-    } catch {}
+          setImdbCache((prev) => ({
+            ...prev,
+            [imdbId]: {
+              itemKey: item.itemKey,
+              rating: validRating,
+              votes: validVotes,
+              fetchedAt: Date.now(),
+            },
+          }));
+        }
+      }
+    } catch {
+      // Falha silenciosa: nunca trava o cartão e nunca inventa nota
+    } finally {
+      inFlightImdbRef.current.delete(lockKey);
+    }
   };
 
-  // Passo a passo 3: Busca trailer oficial no TMDB e valida via YouTube oEmbed (200 OK) antes de embutir
+  // Valida trailer oficial via YouTube oEmbed
   const resolveAndValidateTrailer = async (item) => {
-    if (!item) return;
-    if (trailerCache[item.itemKey]) return;
+    if (!item || trailerCache[item.itemKey]) return;
 
     try {
       const res = await fetch(
@@ -591,26 +673,17 @@ export default function DezMaisAonde() {
     }
   };
 
-  // Prepara detalhes e validação de trailer dos primeiros títulos visíveis para resposta instantânea
-  useEffect(() => {
-    if (catalog.length === 0) return;
-    const head = catalog.filter((x) => x.kind === mediaType).slice(0, 8);
-    head.forEach((it) => {
-      ensureItemDetailsAndImdb(it);
-    });
-  }, [catalog, mediaType]);
-
-  // Cálculo do Top 10 misturando as 4 plataformas (máximo 5 títulos por plataforma) + log de conferência
+  // Top 10 geral misturando as 4 plataformas
   const mixedTop10 = useMemo(() => {
-    const allowedPlats = state.onlyMyPlatforms && state.myPlatforms.length > 0
-      ? state.myPlatforms
-      : PLATFORMS.map((p) => p.id);
+    const allowedPlats =
+      state.onlyMyPlatforms && state.myPlatforms.length > 0
+        ? state.myPlatforms
+        : PLATFORMS.map((p) => p.id);
 
     const pool = catalog
       .filter((t) => t.kind === mediaType && allowedPlats.includes(t.platformId))
       .sort((a, b) => (trendScope === 'mundo' ? a.worldRank - b.worldRank : b.score - a.score));
 
-    // Deduplica por tmdbId preservando a plataforma principal e limita a no máximo 5 títulos por plataforma
     const seenTmdb = new Set();
     const countsByPlat = { netflix: 0, prime: 0, apple: 0, paramount: 0 };
     const result = [];
@@ -624,7 +697,6 @@ export default function DezMaisAonde() {
       if (result.length === 10) break;
     }
 
-    // Se ainda não fechou 10 (ex.: usuário marcou só 1 plataforma), completa com os próximos disponíveis
     if (result.length < 10) {
       for (const item of pool) {
         if (seenTmdb.has(item.tmdbId)) continue;
@@ -634,26 +706,18 @@ export default function DezMaisAonde() {
       }
     }
 
-    if (result.length > 0) {
-      console.log(
-        `[Dez Mais Aonde] Top 10 ${mediaType} (${trendScope}) distribuição por plataforma:`,
-        countsByPlat
-      );
-    }
-
     return result;
   }, [catalog, mediaType, state.onlyMyPlatforms, state.myPlatforms, trendScope]);
 
-  // Afunilamento por plataforma + combinação lógica dos filtros:
-  // Mesma dimensão temporal (Estreias OU Saindo em breve) = UNIÃO (OR)
-  // Dimensões diferentes (Plataforma E Gênero E Tempo E Nota...) = INTERSEÇÃO (AND)
   const filteredList = useMemo(() => {
     let base =
       selectedPlatform === 'todas'
         ? mixedTop10
         : catalog
             .filter((t) => t.kind === mediaType && t.platformId === selectedPlatform)
-            .sort((a, b) => (trendScope === 'mundo' ? a.worldRank - b.worldRank : a.platformRank - b.platformRank))
+            .sort((a, b) =>
+              trendScope === 'mundo' ? a.worldRank - b.worldRank : a.platformRank - b.platformRank
+            )
             .slice(0, 10)
             .map((item, i) => ({ ...item, displayRank: i + 1 }));
 
@@ -678,7 +742,6 @@ export default function DezMaisAonde() {
       if (audioFilter === 'legendado' && !item.audioMode.toLowerCase().includes('legendado')) return false;
       if (themeListFilter !== 'nenhuma' && !item.themes.includes(themeListFilter)) return false;
 
-      // Dimensão temporal combinada com OU (união) quando ambos estão ativos
       if (onlyReleasesWeek || onlyLeavingSoon) {
         const matchRelease = onlyReleasesWeek && item.isReleaseThisWeek;
         const matchLeaving = onlyLeavingSoon && item.leavingSoon;
@@ -707,7 +770,15 @@ export default function DezMaisAonde() {
     onlyLeavingSoon,
   ]);
 
-  // Chips dos filtros ativos para remoção individual com X
+  // Passo 4: Busca assincronamente a nota do IMDb dos 10 títulos visíveis ao carregar a lista
+  // (demais títulos fora do Top 10 só consultam o IMDb quando o usuário abre os detalhes)
+  useEffect(() => {
+    if (filteredList.length === 0) return;
+    filteredList.slice(0, 10).forEach((item) => {
+      fetchImdbForItem(item, false);
+    });
+  }, [filteredList]);
+
   const activeFilterChips = useMemo(() => {
     const chips = [];
     if (selectedPlatform !== 'todas') {
@@ -730,7 +801,11 @@ export default function DezMaisAonde() {
       chips.push({ key: 'rat', label: `Nota ★ ${minRating}+`, clear: () => setMinRating(0) });
     }
     if (durationFilter !== 'todas') {
-      chips.push({ key: 'dur', label: durationFilter === 'ate_1h30' ? 'Até 1h30' : 'Maratona', clear: () => setDurationFilter('todas') });
+      chips.push({
+        key: 'dur',
+        label: durationFilter === 'ate_1h30' ? 'Até 1h30' : 'Maratona',
+        clear: () => setDurationFilter('todas'),
+      });
     }
     if (ageRatingFilter !== 'todas') {
       chips.push({ key: 'age', label: `Classificação: ${ageRatingFilter}`, clear: () => setAgeRatingFilter('todas') });
@@ -774,7 +849,6 @@ export default function DezMaisAonde() {
     setSearchQuery('');
   };
 
-  // "Atualizado há X horas"
   const updatedAgoText = useMemo(() => {
     if (!state.lastUpdatedIso) return 'Sincronizando ranking real...';
     const diffMs = Math.max(0, Date.now() - new Date(state.lastUpdatedIso).getTime());
@@ -881,7 +955,7 @@ export default function DezMaisAonde() {
 
   const handleOpenDetail = (item) => {
     setDetailItem(item);
-    ensureItemDetailsAndImdb(item);
+    fetchImdbForItem(item, true);
     resolveAndValidateTrailer(item);
   };
 
@@ -897,8 +971,66 @@ export default function DezMaisAonde() {
     if (!pool.length) pool = catalog.filter((t) => allowed.includes(t.platformId));
     if (!pool.length) return;
     const chosen = pool[Math.floor(Math.random() * pool.length)];
-    ensureItemDetailsAndImdb(chosen);
+    fetchImdbForItem(chosen, true);
     setSurpriseResult(chosen);
+  };
+
+  const getImdbInfoForItem = (item) => {
+    const det = detailsCache[item.itemKey];
+    if (!det?.imdbId) return null;
+    const entry = imdbCache[det.imdbId];
+    if (!entry || !entry.rating) return null;
+    return {
+      imdbId: det.imdbId,
+      rating: entry.rating,
+      votesFormatted: formatImdbVotesPtBr(entry.votes),
+    };
+  };
+
+  // Passo 3: Linha de notas no cartão e nos detalhes
+  const renderRatingsRow = (item, isDetail = false) => {
+    const imdbInfo = getImdbInfoForItem(item);
+    const criticPct = Math.round(item.tmdbRating * 10);
+
+    if (isDetail) {
+      return (
+        <div className="flex flex-wrap items-center gap-2 mt-1.5 text-xs font-extrabold">
+          {imdbInfo && (
+            <>
+              <span className="text-amber-400">
+                IMDb {imdbInfo.rating} {imdbInfo.votesFormatted ? `(${imdbInfo.votesFormatted})` : ''}
+              </span>
+              <span className={isDark ? 'text-zinc-500' : 'text-slate-400'}>•</span>
+            </>
+          )}
+          <span className={isDark ? 'text-zinc-200' : 'text-slate-800'}>
+            Público ★ {item.tmdbRating.toFixed(1)} (TMDB)
+          </span>
+          <span className={isDark ? 'text-zinc-500' : 'text-slate-400'}>•</span>
+          <span className={isDark ? 'text-zinc-300' : 'text-slate-700'}>
+            Crítica {criticPct}%
+          </span>
+        </div>
+      );
+    }
+
+    return (
+      <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] font-bold">
+        {imdbInfo && (
+          <>
+            <span className="text-amber-400">IMDb {imdbInfo.rating} ★</span>
+            <span className={isDark ? 'text-zinc-500' : 'text-slate-400'}>•</span>
+          </>
+        )}
+        <span className={isDark ? 'text-zinc-200' : 'text-slate-800'}>
+          Público ★ {item.tmdbRating.toFixed(1)} (TMDB)
+        </span>
+        <span className={isDark ? 'text-zinc-500' : 'text-slate-400'}>•</span>
+        <span className={isDark ? 'text-zinc-400' : 'text-slate-600'}>
+          Crítica {criticPct}%
+        </span>
+      </div>
+    );
   };
 
   const exportShareImage = (mode = 'list', singleItem = null) => {
@@ -915,9 +1047,9 @@ export default function DezMaisAonde() {
     ctx.fillText('DEZ MAIS AONDE • BRASIL', 76, 130);
 
     if (mode === 'single' && singleItem) {
-      const det = detailsCache[singleItem.itemKey] || {};
-      const ratingLabel = det.imdbRating
-        ? `IMDb ${det.imdbRating} • TMDB ${singleItem.tmdbRating.toFixed(1)}`
+      const imdbInfo = getImdbInfoForItem(singleItem);
+      const ratingLabel = imdbInfo
+        ? `IMDb ${imdbInfo.rating} • TMDB ${singleItem.tmdbRating.toFixed(1)}`
         : `TMDB ${singleItem.tmdbRating.toFixed(1)}`;
 
       ctx.fillStyle = '#22C55E';
@@ -968,7 +1100,7 @@ export default function DezMaisAonde() {
 
     ctx.fillStyle = '#71717A';
     ctx.font = '700 28px system-ui, sans-serif';
-    ctx.fillText(`Fonte: TMDB • ${updatedAgoText}`, 76, 1820);
+    ctx.fillText(`Fonte: TMDB & OMDb • ${updatedAgoText}`, 76, 1820);
 
     const a = document.createElement('a');
     a.download =
@@ -1011,30 +1143,10 @@ export default function DezMaisAonde() {
     );
   };
 
-  // Renderiza nota real (IMDb via OMDb quando disponível; caso contrário TMDB rotulado, nunca inventado)
-  const renderRatingsRow = (item) => {
-    const det = detailsCache[item.itemKey] || {};
-    const criticApprox = Math.round(item.tmdbRating * 10);
-    return (
-      <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] font-bold">
-        {det.imdbRating ? (
-          <span className="text-amber-400">
-            IMDb {det.imdbRating} {det.imdbVotes ? `(${det.imdbVotes} votos)` : ''}
-          </span>
-        ) : (
-          <span className="text-amber-400">TMDB {item.tmdbRating.toFixed(1)}</span>
-        )}
-        <span className={isDark ? 'text-zinc-400' : 'text-slate-600'}>
-          • Público ★ {item.tmdbRating.toFixed(1)} (TMDB) • Crítica {criticApprox}%
-        </span>
-      </div>
-    );
-  };
-
   const triviaQuestions = useMemo(() => {
     const source = mixedTop10.length >= 3 ? mixedTop10 : catalog.slice(0, 6);
     if (source.length < 3) return [];
-    return source.slice(0, 6).map((target, idx) => {
+    return source.slice(0, 6).map((target) => {
       const others = source.filter((x) => x.itemKey !== target.itemKey).slice(0, 2);
       const options = [target.title, ...others.map((o) => o.title)].sort();
       return {
@@ -1255,7 +1367,7 @@ export default function DezMaisAonde() {
               </div>
             </div>
 
-            {/* Abas: Todas (Top 10 misturado das 4 plataformas) + filtro por cada plataforma */}
+            {/* Abas: Todas + 4 Plataformas */}
             <div className="flex gap-2 overflow-x-auto pb-1">
               <button
                 onClick={() => setSelectedPlatform('todas')}
@@ -1285,7 +1397,7 @@ export default function DezMaisAonde() {
               })}
             </div>
 
-            {/* Filmes vs Séries + Busca por título, ator, diretor ou palavra-chave */}
+            {/* Filmes vs Séries + Busca */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div className={`grid grid-cols-2 p-1 rounded-2xl border text-xs font-extrabold ${cardClass}`}>
                 <button
@@ -1472,7 +1584,7 @@ export default function DezMaisAonde() {
               )}
             </div>
 
-            {/* Lista de títulos com Pôsteres Oficiais do TMDB */}
+            {/* Grade do Top 10 */}
             {loadingCatalog && catalog.length === 0 ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {[1, 2, 3, 4].map((n) => (
@@ -1568,7 +1680,8 @@ export default function DezMaisAonde() {
                               {item.genre} • {item.year} • {det.durationLabel || (item.kind === 'filmes' ? 'Filme' : 'Série')} • {item.ratingAge}
                             </p>
 
-                            {renderRatingsRow(item)}
+                            {/* Linha com IMDb X.X ★ • Público ★ X.X (TMDB) • Crítica XX% */}
+                            {renderRatingsRow(item, false)}
 
                             <p className={`text-xs mt-1.5 line-clamp-2 ${mutedClass}`}>
                               {item.synopsis}
@@ -1653,7 +1766,6 @@ export default function DezMaisAonde() {
                         </div>
                       </div>
 
-                      {/* Player de trailer validado via YouTube oEmbed (youtube-nocookie) + fallback seguro */}
                       {isTrailerOpen && (
                         <div className="rounded-2xl overflow-hidden border border-zinc-700 bg-black p-2 space-y-2">
                           {!trailerState ? (
@@ -1741,14 +1853,13 @@ export default function DezMaisAonde() {
               </section>
             )}
 
-            {/* Rodapé transparente com fonte oficial */}
             <footer className={`text-center text-[11px] py-2 ${mutedClass}`}>
-              Fonte: TMDB (The Movie Database) • Atualização diária às 06:00 (Horário de Brasília)
+              Fonte: TMDB & OMDb (IMDb) • Atualização diária às 06:00 (Horário de Brasília)
             </footer>
           </>
         )}
 
-        {/* ABA 2: MINHA LISTA & AVISOS (começa vazia) */}
+        {/* ABA 2: MINHA LISTA & AVISOS */}
         {activeTab === 'minhalista' && (
           <section className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1829,9 +1940,7 @@ export default function DezMaisAonde() {
                           )}
                         </div>
                         <p className="font-bold text-sm truncate mt-1">{item.title}</p>
-                        <p className={`text-xs ${mutedClass}`}>
-                          {item.genre} • {item.year} • TMDB {item.tmdbRating.toFixed(1)}
-                        </p>
+                        {renderRatingsRow(item, false)}
                       </div>
                     </div>
 
@@ -1945,7 +2054,7 @@ export default function DezMaisAonde() {
           </section>
         )}
 
-        {/* ABA 4: MAIS (ONTEM VS HOJE, CALENDÁRIO, QUIZ, CONVITE) */}
+        {/* ABA 4: MAIS */}
         {activeTab === 'mais' && (
           <section className="space-y-4">
             <div className={`rounded-3xl p-4 border space-y-3 text-xs ${cardClass}`}>
@@ -2112,7 +2221,8 @@ export default function DezMaisAonde() {
                         <p className={mutedClass}>
                           {detailItem.genre} • {detailItem.year} • {det.durationLabel || ''} • {detailItem.ratingAge}
                         </p>
-                        {renderRatingsRow(detailItem)}
+                        {/* Linha maior nos detalhes com IMDb X.X (votos em português) • Público ★ • Crítica % */}
+                        {renderRatingsRow(detailItem, true)}
                       </div>
                     </div>
                     <button onClick={() => setDetailItem(null)} className="p-1.5 rounded-full bg-zinc-800 text-white">
@@ -2298,6 +2408,7 @@ export default function DezMaisAonde() {
                 onClick={() => {
                   if (!mixedTop10.length) return;
                   const pick = mixedTop10[new Date().getDate() % mixedTop10.length];
+                  fetchImdbForItem(pick, true);
                   setSurpriseResult(pick);
                 }}
                 className="bg-emerald-500 text-zinc-950 font-extrabold py-2.5 rounded-xl inline-flex items-center justify-center gap-1"
