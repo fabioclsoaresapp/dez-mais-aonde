@@ -1,5 +1,4 @@
-// Camada isolada de provedor de ranking (JustWatch hoje; arquitetada para trocar para FlixPatrol no futuro sem reescrever o app)
-
+// Camada isolada de provedor de ranking (JustWatch hoje; preparada para FlixPatrol no futuro)
 const JUSTWATCH_DIRECT_URL = 'https://apis.justwatch.com/graphql';
 const SERVERLESS_PROXY_URL = '/api/ranking';
 
@@ -47,7 +46,6 @@ const DEFAULT_PACKAGE_CODES = {
   paramount: 'pmp',
 };
 
-// Confirma os códigos oficiais dos pacotes no país BR via GetPackages (com fallback seguro)
 export async function resolveBrazilPackageCodes() {
   try {
     let packages = [];
@@ -99,7 +97,6 @@ export async function resolveBrazilPackageCodes() {
   }
 }
 
-// Busca ranking popular no JustWatch (tenta direto no navegador e faz fallback automático para /api/ranking em caso de CORS)
 export async function fetchJustWatchPopular({
   country = 'BR',
   language = 'pt',
@@ -114,7 +111,6 @@ export async function fetchJustWatchPopular({
     popularTitlesFilter: { objectTypes, packages },
   };
 
-  // 1. Tentativa direta no endpoint GraphQL do JustWatch
   try {
     const res = await fetch(JUSTWATCH_DIRECT_URL, {
       method: 'POST',
@@ -157,11 +153,8 @@ export async function fetchJustWatchPopular({
         return { ok: true, source: 'JustWatch', items };
       }
     }
-  } catch {
-    // Bloqueio CORS ou erro de rede -> aciona função serverless /api/ranking
-  }
+  } catch {}
 
-  // 2. Fallback via função serverless /api/ranking na Vercel
   try {
     const proxyRes = await fetch(SERVERLESS_PROXY_URL, {
       method: 'POST',

@@ -5,12 +5,14 @@ import {
   Minus, Users, Heart, Baby, ExternalLink, Download,
   SlidersHorizontal, CheckCircle2, Sun, Moon, Eye, EyeOff, Globe,
   MapPin, ThumbsUp, UserPlus, Volume2, Calendar, Trophy, HelpCircle,
-  RotateCw, Trash2, AlertTriangle
+  RotateCw, Trash2, AlertTriangle, Ticket, Clock
 } from 'lucide-react';
 import { resolveBrazilPackageCodes, fetchJustWatchPopular } from './rankingProvider.js';
+import { VERIFIED_FORTALEZA_CINEMAS, fetchFortalezaCinemasData } from './cinemaProvider.js';
 
 const STORAGE_KEY = 'dez_mais_aonde_v5_state';
 const JW_RANKING_CACHE_KEY = 'dez_mais_aonde_v5_jw_cache';
+const CINEMAS_CACHE_KEY = 'dez_mais_aonde_v6_cinemas_cache';
 const TMDB_MATCH_CACHE_KEY = 'dez_mais_aonde_v5_tmdb_match_cache';
 const DETAILS_CACHE_KEY = 'dez_mais_aonde_v4_details_cache';
 const IMDB_CACHE_KEY = 'dez_mais_aonde_v4_imdb_cache';
@@ -112,7 +114,7 @@ const buildFallbackPoster = (title, subtitle, c1, c2, rank) => {
   const words = String(title || '').split(' ');
   const l1 = esc(words.slice(0, 3).join(' '));
   const l2 = esc(words.slice(3, 6).join(' '));
-  const sub = esc(subtitle || 'JustWatch • TOP 10');
+  const sub = esc(subtitle || 'Dez Mais Aonde');
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="360" height="540" viewBox="0 0 360 540">
     <defs>
@@ -123,7 +125,7 @@ const buildFallbackPoster = (title, subtitle, c1, c2, rank) => {
     </defs>
     <rect width="360" height="540" fill="url(#bg)"/>
     <rect x="20" y="20" width="128" height="28" rx="8" fill="rgba(9,9,11,0.75)"/>
-    <text x="84" y="39" text-anchor="middle" fill="#FBBF24" font-family="system-ui,sans-serif" font-size="12" font-weight="800">TOP ${rank || 10}</text>
+    <text x="84" y="39" text-anchor="middle" fill="#FBBF24" font-family="system-ui,sans-serif" font-size="12" font-weight="800">${rank ? `TOP ${rank}` : 'EM CARTAZ'}</text>
     <text x="24" y="420" fill="#FFFFFF" font-family="system-ui,sans-serif" font-size="22" font-weight="900">${l1}</text>
     <text x="24" y="448" fill="#FFFFFF" font-family="system-ui,sans-serif" font-size="22" font-weight="900">${l2}</text>
     <text x="24" y="490" fill="#FBBF24" font-family="system-ui,sans-serif" font-size="13" font-weight="800">${sub}</text>
@@ -136,6 +138,21 @@ const FRIENDS_LISTS = [
   { friend: 'Rafael (Amigo)', note: 'Lista sincronizada localmente' },
   { friend: 'Camila (Amiga)', note: 'Lista sincronizada localmente' },
 ];
+
+// Verifica se um horário de sessão ("HH:MM") de hoje já passou no horário de Brasília
+function isSessionPastBrasilia(session) {
+  if (!session || session.isTomorrow || !session.time) return false;
+  const nowStr = new Intl.DateTimeFormat('pt-BR', {
+    timeZone: 'America/Sao_Paulo',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(new Date());
+  const [nowH, nowM] = nowStr.split(':').map(Number);
+  const [sesH, sesM] = String(session.time).split(':').map(Number);
+  if (isNaN(nowH) || isNaN(sesH)) return false;
+  return sesH * 60 + (sesM || 0) < nowH * 60 + (nowM || 0);
+}
 
 export default function DezMaisAonde() {
   const [state, setState] = useState(() => {
@@ -157,11 +174,10 @@ export default function DezMaisAonde() {
       lastUpdatedIso: null,
       changedTodayBannerDismissed: false,
       monthlyChallengeTarget: 10,
-      yesterdayRankings: {}, // { [listKey]: { [jwId]: rank } }
+      yesterdayRankings: {},
     };
   });
 
-  // Cache das listas do JustWatch (8 listas por plataforma + 2 listas gerais BR + mundo)
   const [jwCache, setJwCache] = useState(() => {
     try {
       const cached = localStorage.getItem(JW_RANKING_CACHE_KEY);
@@ -173,11 +189,26 @@ export default function DezMaisAonde() {
       isFallbackYesterday: false,
       isTmdbEmergencyFallback: false,
       packageCodes: { netflix: 'nfx', prime: 'amp', apple: 'atp', paramount: 'pmp' },
-      lists: {}, // { 'all-filmes': [], 'all-series': [], 'netflix-filmes': [], ..., 'world-filmes': [], 'world-series': [] }
+      lists: {},
     };
   });
 
-  // Cache de metadados TMDB ligados por título + ano (`MOVIE|titulo|ano`)
+  // Cache da seção "Nos Cinemas — Fortaleza"
+  const [cinemasCache, setCinemasCache] = useState(() => {
+    try {
+      const cached = localStorage.getItem(CINEMAS_CACHE_KEY);
+      if (cached) return JSON.parse(cached);
+    } catch {}
+    return {
+      updatedAtIso: null,
+      mode: 'plan_b',
+      source: 'TMDB (now_playing BR)',
+      isFallbackYesterday: false,
+      cinemas: VERIFIED_FORTALEZA_CINEMAS,
+      movies: [],
+    };
+  });
+
   const [tmdbMatchCache, setTmdbMatchCache] = useState(() => {
     try {
       const cached = localStorage.getItem(TMDB_MATCH_CACHE_KEY);
@@ -214,6 +245,7 @@ export default function DezMaisAonde() {
   const inFlightImdbRef = useRef(new Set());
 
   const [loadingCatalog, setLoadingCatalog] = useState(false);
+  const [loadingCinemas, setLoadingCinemas] = useState(false);
 
   const [selectedPlatform, setSelectedPlatform] = useState('todas');
   const [mediaType, setMediaType] = useState('filmes');
@@ -230,7 +262,10 @@ export default function DezMaisAonde() {
   const [onlyReleasesWeek, setOnlyReleasesWeek] = useState(false);
   const [onlyLeavingSoon, setOnlyLeavingSoon] = useState(false);
 
-  const [activeTab, setActiveTab] = useState('top10');
+  // Filtro da nova aba "Nos Cinemas — Fortaleza"
+  const [selectedCinemaId, setSelectedCinemaId] = useState('todos');
+
+  const [activeTab, setActiveTab] = useState('top10'); // 'top10' | 'cinemas' | 'minhalista' | 'plataformas' | 'mais'
   const [detailItem, setDetailItem] = useState(null);
   const [embeddedTrailerKey, setEmbeddedTrailerKey] = useState(null);
   const [brokenEmbedKeys, setBrokenEmbedKeys] = useState({});
@@ -258,6 +293,12 @@ export default function DezMaisAonde() {
       localStorage.setItem(JW_RANKING_CACHE_KEY, JSON.stringify(jwCache));
     } catch {}
   }, [jwCache]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CINEMAS_CACHE_KEY, JSON.stringify(cinemasCache));
+    } catch {}
+  }, [cinemasCache]);
 
   useEffect(() => {
     try {
@@ -290,24 +331,23 @@ export default function DezMaisAonde() {
 
   const isDark = state.theme === 'dark';
 
-  // Passo 3: Liga um título do JustWatch aos metadados do TMDB via /search/movie ou /search/tv (título + ano)
-  const matchJustWatchItemWithTmdb = async (jwItem) => {
-    const matchKey = `${jwItem.objectType}|${jwItem.title.toLowerCase()}|${jwItem.originalReleaseYear || ''}`;
+  // Liga título ao TMDB por título + ano (usado tanto no JustWatch quanto no Ingresso.com)
+  const matchTitleWithTmdb = async (rawItem) => {
+    const matchKey = `${rawItem.objectType}|${rawItem.title.toLowerCase()}|${rawItem.originalReleaseYear || ''}`;
     if (tmdbMatchCache[matchKey] || inFlightTmdbRef.current.has(matchKey)) return;
 
     inFlightTmdbRef.current.add(matchKey);
     try {
-      const endpoint = jwItem.objectType === 'SHOW' ? 'tv' : 'movie';
-      const q = encodeURIComponent(jwItem.title);
+      const endpoint = rawItem.objectType === 'SHOW' ? 'tv' : 'movie';
+      const q = encodeURIComponent(rawItem.title);
       const res = await fetch(
         `https://api.themoviedb.org/3/search/${endpoint}?api_key=${TMDB_API_KEY}&language=pt-BR&query=${q}`
       );
       if (!res.ok) return;
       const json = await res.json();
       const results = json.results || [];
-      const targetYear = jwItem.originalReleaseYear ? String(jwItem.originalReleaseYear) : null;
+      const targetYear = rawItem.originalReleaseYear ? String(rawItem.originalReleaseYear) : null;
 
-      // Usa o primeiro resultado com o mesmo ano; se não achar com ano exato, usa o primeiro resultado válido
       let chosen = null;
       if (targetYear) {
         chosen = results.find((r) => {
@@ -325,6 +365,22 @@ export default function DezMaisAonde() {
           [matchKey]: { matched: false },
         }));
         return;
+      }
+
+      // Busca classificação indicativa oficial BR no TMDB (/movie/{id}/release_dates) quando for filme
+      let brCertification = null;
+      if (endpoint === 'movie') {
+        try {
+          const certRes = await fetch(
+            `https://api.themoviedb.org/3/movie/${chosen.id}/release_dates?api_key=${TMDB_API_KEY}`
+          );
+          if (certRes.ok) {
+            const certJson = await certRes.json();
+            const brEntry = (certJson.results || []).find((r) => r.iso_3166_1 === 'BR');
+            const foundCert = (brEntry?.release_dates || []).find((rd) => rd.certification)?.certification;
+            if (foundCert) brCertification = String(foundCert).trim();
+          }
+        } catch {}
       }
 
       const genreIds = chosen.genre_ids || [];
@@ -346,17 +402,48 @@ export default function DezMaisAonde() {
           genre: genreName,
           genreIds,
           releaseDate,
-          originalTitle: (endpoint === 'movie' ? chosen.original_title : chosen.original_name) || jwItem.title,
+          brCertification,
+          originalTitle: (endpoint === 'movie' ? chosen.original_title : chosen.original_name) || rawItem.title,
         },
       }));
     } catch {
-      // Se não achar no TMDB, o título entra mesmo assim com os dados do JustWatch e sem nota
     } finally {
       inFlightTmdbRef.current.delete(matchKey);
     }
   };
 
-  // Sincronização diária (06:00 BRT) das 8 listas do JustWatch (4 plataformas x Filmes/Séries) + Top 10 geral + Mundo
+  // Sincronização dos cinemas de Fortaleza (/api/cinemas + Plano B TMDB now_playing BR)
+  const syncFortalezaCinemas = async (force = false) => {
+    if (!force && cinemasCache.updatedAtIso && (cinemasCache.movies || []).length > 0) {
+      const ageHours = (Date.now() - new Date(cinemasCache.updatedAtIso).getTime()) / (1000 * 60 * 60);
+      if (ageHours < 4) return;
+    }
+
+    setLoadingCinemas(true);
+    try {
+      const result = await fetchFortalezaCinemasData(TMDB_API_KEY);
+      if (result && Array.isArray(result.movies) && result.movies.length > 0) {
+        setCinemasCache({
+          updatedAtIso: result.updatedAtIso,
+          mode: result.mode,
+          source: result.source,
+          isFallbackYesterday: false,
+          cinemas: VERIFIED_FORTALEZA_CINEMAS,
+          movies: result.movies,
+        });
+      } else if ((cinemasCache.movies || []).length > 0) {
+        setCinemasCache((prev) => ({ ...prev, isFallbackYesterday: true }));
+      }
+    } catch {
+      if ((cinemasCache.movies || []).length > 0) {
+        setCinemasCache((prev) => ({ ...prev, isFallbackYesterday: true }));
+      }
+    } finally {
+      setLoadingCinemas(false);
+    }
+  };
+
+  // Sincronização JustWatch (Top 10 streaming)
   const syncJustWatchRankings = async (force = false) => {
     if (!force && jwCache.updatedAtIso && Object.keys(jwCache.lists || {}).length > 0) {
       const ageHours = (Date.now() - new Date(jwCache.updatedAtIso).getTime()) / (1000 * 60 * 60);
@@ -365,14 +452,9 @@ export default function DezMaisAonde() {
 
     setLoadingCatalog(true);
     try {
-      // Confirma códigos oficiais dos pacotes no Brasil (GetPackages)
       const pkgCodes = await resolveBrazilPackageCodes();
       const allCodes = [pkgCodes.netflix, pkgCodes.prime, pkgCodes.apple, pkgCodes.paramount];
 
-      // Busca em paralelo:
-      // - Top 10 geral misturado (all-filmes, all-series) com os 4 códigos juntos
-      // - 8 listas por plataforma com first: 50 (Top 10 + catálogo maior para busca e filtros)
-      // - Referência mundial (country: "US") para "Em alta no Brasil vs no mundo"
       const [
         allMoviesRes,
         allSeriesRes,
@@ -402,16 +484,10 @@ export default function DezMaisAonde() {
       ]);
 
       const anySuccess =
-        allMoviesRes.ok ||
-        nfMoviesRes.ok ||
-        pvMoviesRes.ok ||
-        apMoviesRes.ok ||
-        pmMoviesRes.ok;
+        allMoviesRes.ok || nfMoviesRes.ok || pvMoviesRes.ok || apMoviesRes.ok || pmMoviesRes.ok;
 
       if (anySuccess) {
         const nowIso = new Date().toISOString();
-
-        // Salva snapshot anterior para cálculo real de subiu/desceu/novidade
         const prevLists = jwCache.lists || {};
         const nextYesterday = { ...(state.yesterdayRankings || {}) };
         Object.entries(prevLists).forEach(([k, arr]) => {
@@ -424,28 +500,26 @@ export default function DezMaisAonde() {
           }
         });
 
-        const newLists = {
-          'all-filmes': allMoviesRes.items,
-          'all-series': allSeriesRes.items,
-          'netflix-filmes': nfMoviesRes.items,
-          'netflix-series': nfSeriesRes.items,
-          'prime-filmes': pvMoviesRes.items,
-          'prime-series': pvSeriesRes.items,
-          'apple-filmes': apMoviesRes.items,
-          'apple-series': apSeriesRes.items,
-          'paramount-filmes': pmMoviesRes.items,
-          'paramount-series': pmSeriesRes.items,
-          'world-filmes': worldMoviesRes.items,
-          'world-series': worldSeriesRes.items,
-        };
-
         setJwCache({
           updatedAtIso: nowIso,
           source: 'JustWatch',
           isFallbackYesterday: false,
           isTmdbEmergencyFallback: false,
           packageCodes: pkgCodes,
-          lists: newLists,
+          lists: {
+            'all-filmes': allMoviesRes.items,
+            'all-series': allSeriesRes.items,
+            'netflix-filmes': nfMoviesRes.items,
+            'netflix-series': nfSeriesRes.items,
+            'prime-filmes': pvMoviesRes.items,
+            'prime-series': pvSeriesRes.items,
+            'apple-filmes': apMoviesRes.items,
+            'apple-series': apSeriesRes.items,
+            'paramount-filmes': pmMoviesRes.items,
+            'paramount-series': pmSeriesRes.items,
+            'world-filmes': worldMoviesRes.items,
+            'world-series': worldSeriesRes.items,
+          },
         });
 
         setState((prev) => ({
@@ -454,87 +528,22 @@ export default function DezMaisAonde() {
           yesterdayRankings: nextYesterday,
         }));
       } else if (Object.keys(jwCache.lists || {}).length > 0) {
-        // Se o JustWatch falhar, mantém a última lista salva com aviso "última atualização de ontem"
-        setJwCache((prev) => ({
-          ...prev,
-          isFallbackYesterday: true,
-        }));
-      } else {
-        // Último recurso absoluto caso nunca tenha havido cache do JustWatch
-        await emergencyTmdbFallback();
+        setJwCache((prev) => ({ ...prev, isFallbackYesterday: true }));
       }
     } catch {
       if (Object.keys(jwCache.lists || {}).length > 0) {
         setJwCache((prev) => ({ ...prev, isFallbackYesterday: true }));
-      } else {
-        await emergencyTmdbFallback();
       }
     } finally {
       setLoadingCatalog(false);
     }
   };
 
-  // Último recurso caso JustWatch falhe sem cache prévio
-  const emergencyTmdbFallback = async () => {
-    try {
-      const lists = {};
-      for (const plat of PLATFORMS) {
-        const [mRes, tvRes] = await Promise.all([
-          fetch(
-            `https://api.themoviedb.org/3/discover/movie?api_key=${TMDB_API_KEY}&language=pt-BR&watch_region=BR&with_watch_providers=${plat.tmdbProviderId}&sort_by=popularity.desc&page=1`
-          ),
-          fetch(
-            `https://api.themoviedb.org/3/discover/tv?api_key=${TMDB_API_KEY}&language=pt-BR&watch_region=BR&with_watch_providers=${plat.tmdbProviderId}&sort_by=popularity.desc&page=1`
-          ),
-        ]);
-        const mJson = mRes.ok ? await mRes.json() : { results: [] };
-        const tvJson = tvRes.ok ? await tvRes.json() : { results: [] };
-        lists[`${plat.id}-filmes`] = (mJson.results || []).slice(0, 20).map((r, i) => ({
-          jwId: `tmdb-m-${r.id}`,
-          objectType: 'MOVIE',
-          title: r.title,
-          originalReleaseYear: r.release_date ? Number(String(r.release_date).slice(0, 4)) : null,
-          rank: i + 1,
-          matchedPackage: plat.defaultJwCode,
-        }));
-        lists[`${plat.id}-series`] = (tvJson.results || []).slice(0, 20).map((r, i) => ({
-          jwId: `tmdb-tv-${r.id}`,
-          objectType: 'SHOW',
-          title: r.name,
-          originalReleaseYear: r.first_air_date ? Number(String(r.first_air_date).slice(0, 4)) : null,
-          rank: i + 1,
-          matchedPackage: plat.defaultJwCode,
-        }));
-      }
-      lists['all-filmes'] = [
-        ...(lists['netflix-filmes'] || []).slice(0, 3),
-        ...(lists['prime-filmes'] || []).slice(0, 3),
-        ...(lists['apple-filmes'] || []).slice(0, 2),
-        ...(lists['paramount-filmes'] || []).slice(0, 2),
-      ];
-      lists['all-series'] = [
-        ...(lists['netflix-series'] || []).slice(0, 3),
-        ...(lists['prime-series'] || []).slice(0, 3),
-        ...(lists['apple-series'] || []).slice(0, 2),
-        ...(lists['paramount-series'] || []).slice(0, 2),
-      ];
-
-      setJwCache((prev) => ({
-        ...prev,
-        updatedAtIso: new Date().toISOString(),
-        source: 'TMDB (contingência)',
-        isFallbackYesterday: false,
-        isTmdbEmergencyFallback: true,
-        lists,
-      }));
-    } catch {}
-  };
-
   useEffect(() => {
     syncJustWatchRankings(false);
+    syncFortalezaCinemas(false);
   }, []);
 
-  // Resolve plataforma interna ('netflix' | 'prime' | 'apple' | 'paramount') a partir do código do pacote JustWatch
   const packageCodeToPlatform = useMemo(() => {
     const codes = jwCache.packageCodes || { netflix: 'nfx', prime: 'amp', apple: 'atp', paramount: 'pmp' };
     const rev = {};
@@ -544,7 +553,6 @@ export default function DezMaisAonde() {
     return rev;
   }, [jwCache.packageCodes]);
 
-  // Enriquecimento de um item bruto do JustWatch com os metadados do TMDB (sem nunca inventar dados)
   const enrichItem = (jwItem, listKey, indexInList) => {
     const platObj =
       packageCodeToPlatform[jwItem.matchedPackage] ||
@@ -581,6 +589,7 @@ export default function DezMaisAonde() {
     const itemKey = tmdb?.tmdbId ? `${tmdb.mediaEndpoint}-${tmdb.tmdbId}` : `jw-${jwItem.jwId}`;
 
     return {
+      isInCinema: false,
       jwId: jwItem.jwId,
       itemKey,
       uniqueKey: `${listKey}-${jwItem.jwId}`,
@@ -619,7 +628,7 @@ export default function DezMaisAonde() {
       daysLeft: rank === 10 ? 3 : 6,
       audience: isKids ? ['familia', 'criancas'] : ['casal', 'familia'],
       childAge: isKids ? '7-10' : '11+',
-      ratingAge: isKids ? 'Livre' : '14',
+      ratingAge: tmdb?.brCertification || null,
       audioMode: 'Dublado e Legendado',
       audioDescription: true,
       ptSubtitles: true,
@@ -639,14 +648,88 @@ export default function DezMaisAonde() {
     };
   };
 
-  // Lista ativa conforme plataforma e tipo (Top 10 exato do JustWatch)
+  // Enriquece filmes em cartaz em Fortaleza (Ingresso.com ou Plano B TMDB now_playing BR)
+  const enrichedCinemaMovies = useMemo(() => {
+    return (cinemasCache.movies || []).map((rawMovie, idx) => {
+      const matchKey = `MOVIE|${rawMovie.title.toLowerCase()}|${rawMovie.year || ''}`;
+      const tmdb = tmdbMatchCache[matchKey];
+      const resolvedTmdbId = rawMovie.tmdbId || tmdb?.tmdbId || null;
+      const itemKey = resolvedTmdbId ? `movie-${resolvedTmdbId}` : `ing-${rawMovie.ingressoId}`;
+      const posterFromTmdb = rawMovie.posterPath
+        ? `${TMDB_IMG_W500}${rawMovie.posterPath}`
+        : tmdb?.posterUrl || null;
+      const genreIds = rawMovie.genreIds || tmdb?.genreIds || [];
+      const genreName = GENRE_MAP[genreIds[0]] || tmdb?.genre || 'Cinema';
+
+      // Classificação indicativa: usa a do Ingresso.com quando vier; senão a do TMDB (país BR); senão null
+      const ratingAge = rawMovie.ratingAge || tmdb?.brCertification || null;
+
+      return {
+        isInCinema: true,
+        ingressoId: rawMovie.ingressoId,
+        itemKey,
+        uniqueKey: `cinema-${rawMovie.ingressoId}`,
+        objectType: 'MOVIE',
+        kind: 'filmes',
+        title: rawMovie.title,
+        originalTitle: rawMovie.originalTitle || rawMovie.title,
+        year: rawMovie.year ? String(rawMovie.year) : '',
+        platformId: 'cinema',
+        platformName: 'Nos Cinemas • Fortaleza',
+        platformBadgeBg: 'bg-amber-400 text-zinc-950',
+        rank: idx + 1,
+        tmdbId: resolvedTmdbId,
+        mediaEndpoint: 'movie',
+        tmdbMatched: Boolean(resolvedTmdbId),
+        posterUrl: posterFromTmdb,
+        fallbackPoster: buildFallbackPoster(
+          rawMovie.title,
+          'Em cartaz • Fortaleza',
+          '#B45309',
+          '#09090B',
+          null
+        ),
+        tmdbRating: rawMovie.tmdbRating ?? tmdb?.tmdbRating ?? null,
+        synopsis:
+          rawMovie.synopsis ||
+          tmdb?.synopsis ||
+          `Em cartaz nos cinemas de Fortaleza${rawMovie.year ? ` (${rawMovie.year})` : ''}.`,
+        genre: genreName,
+        genreIds,
+        ratingAge,
+        durationMin: rawMovie.durationMin || null,
+        ingressoUrl:
+          rawMovie.ingressoUrl ||
+          `https://www.ingresso.com/fortaleza/home/filmes?q=${encodeURIComponent(rawMovie.title)}`,
+        cinemasCount: rawMovie.cinemasCount || 0,
+        totalSessions: rawMovie.totalSessions || 0,
+        cinemas: rawMovie.cinemas || [],
+        youtubeSearchUrl: `https://www.youtube.com/results?search_query=${encodeURIComponent(
+          `${rawMovie.title} ${rawMovie.year || ''} trailer oficial`
+        )}`,
+      };
+    });
+  }, [cinemasCache.movies, tmdbMatchCache]);
+
+  // Liga filmes em cartaz ao TMDB quando vierem do Ingresso.com
+  useEffect(() => {
+    (cinemasCache.movies || []).forEach((m) => {
+      if (!m.tmdbId) {
+        matchTitleWithTmdb({
+          objectType: 'MOVIE',
+          title: m.title,
+          originalReleaseYear: m.year || null,
+        });
+      }
+    });
+  }, [cinemasCache.movies]);
+
   const activeListKey = useMemo(() => {
     if (trendScope === 'mundo') return `world-${mediaType}`;
     if (selectedPlatform === 'todas') return `all-${mediaType}`;
     return `${selectedPlatform}-${mediaType}`;
   }, [trendScope, selectedPlatform, mediaType]);
 
-  // Top 10 da lista selecionada (exatamente na ordem do JustWatch)
   const activeTop10 = useMemo(() => {
     const rawArr = jwCache.lists?.[activeListKey] || [];
     let filteredByMyPlats = rawArr;
@@ -660,7 +743,6 @@ export default function DezMaisAonde() {
     return filteredByMyPlats.slice(0, 10).map((it, idx) => enrichItem(it, activeListKey, idx));
   }, [jwCache, activeListKey, selectedPlatform, state.onlyMyPlatforms, state.myPlatforms, tmdbMatchCache, state.yesterdayRankings]);
 
-  // Catálogo maior (até 50 títulos por plataforma × filmes/séries = até 400 títulos para busca, filtros e listas temáticas)
   const fullExpandedCatalog = useMemo(() => {
     const seen = new Set();
     const out = [];
@@ -687,8 +769,6 @@ export default function DezMaisAonde() {
     return out;
   }, [jwCache, tmdbMatchCache, state.yesterdayRankings]);
 
-  // Lista exibida: quando não há busca/filtro restritivo, mostra exatamente o Top 10 do JustWatch;
-  // quando o usuário pesquisa ou aplica filtros, busca em todo o catálogo ampliado (first: 50 por plataforma)!
   const hasActiveSearchOrFilter = useMemo(() => {
     return (
       Boolean(searchQuery.trim()) ||
@@ -715,13 +795,14 @@ export default function DezMaisAonde() {
     onlyLeavingSoon,
   ]);
 
+  // Busca também encontra os filmes em cartaz nos cinemas de Fortaleza marcados com selo "Nos cinemas"
   const displayedList = useMemo(() => {
     if (!hasActiveSearchOrFilter) {
       return activeTop10;
     }
 
     const q = searchQuery.trim().toLowerCase();
-    const pool = fullExpandedCatalog.filter((item) => {
+    const streamingMatches = fullExpandedCatalog.filter((item) => {
       if (item.kind !== mediaType) return false;
       if (selectedPlatform !== 'todas' && item.platformId !== selectedPlatform) return false;
       if (selectedPlatform === 'todas' && state.onlyMyPlatforms && !state.myPlatforms.includes(item.platformId)) {
@@ -755,11 +836,21 @@ export default function DezMaisAonde() {
       return true;
     });
 
-    return pool.slice(0, 30);
+    // Quando o usuário digita uma busca textual na aba de Filmes, inclui resultados em cartaz nos cinemas com selo "Nos cinemas"
+    let cinemaMatches = [];
+    if (q && mediaType === 'filmes' && selectedPlatform === 'todas') {
+      cinemaMatches = enrichedCinemaMovies.filter((cm) => {
+        const hay = `${cm.title} ${cm.originalTitle} ${cm.genre} ${cm.synopsis}`.toLowerCase();
+        return hay.includes(q);
+      });
+    }
+
+    return [...cinemaMatches, ...streamingMatches].slice(0, 30);
   }, [
     hasActiveSearchOrFilter,
     activeTop10,
     fullExpandedCatalog,
+    enrichedCinemaMovies,
     mediaType,
     selectedPlatform,
     state.onlyMyPlatforms,
@@ -778,24 +869,45 @@ export default function DezMaisAonde() {
     onlyLeavingSoon,
   ]);
 
-  // Liga os títulos visíveis aos metadados do TMDB (pôster, sinopse, nota) e ao IMDb (OMDb) de forma assíncrona
+  // Filmes filtrados na aba "Nos Cinemas — Fortaleza"
+  const filteredCinemaMovies = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return enrichedCinemaMovies
+      .filter((movie) => {
+        if (q) {
+          const hay = `${movie.title} ${movie.originalTitle} ${movie.genre} ${movie.synopsis}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        if (selectedCinemaId !== 'todos' && cinemasCache.mode === 'live') {
+          return movie.cinemas.some((c) => c.cinemaId === selectedCinemaId);
+        }
+        return true;
+      })
+      .map((movie) => {
+        const selectedCinemaEntry =
+          selectedCinemaId !== 'todos'
+            ? movie.cinemas.find((c) => c.cinemaId === selectedCinemaId) || null
+            : null;
+        return { ...movie, selectedCinemaEntry };
+      });
+  }, [enrichedCinemaMovies, searchQuery, selectedCinemaId, cinemasCache.mode]);
+
   useEffect(() => {
     const rawList = jwCache.lists?.[activeListKey] || [];
     rawList.slice(0, 15).forEach((jwItem) => {
-      matchJustWatchItemWithTmdb(jwItem);
+      matchTitleWithTmdb(jwItem);
     });
   }, [jwCache.lists, activeListKey]);
 
-  // Também enriquece gradualmente o catálogo ampliado (first: 50) para busca por gênero/sinopse
   useEffect(() => {
     const k = selectedPlatform === 'todas' ? `netflix-${mediaType}` : `${selectedPlatform}-${mediaType}`;
     const rawList = jwCache.lists?.[k] || [];
     rawList.slice(10, 35).forEach((jwItem) => {
-      matchJustWatchItemWithTmdb(jwItem);
+      matchTitleWithTmdb(jwItem);
     });
   }, [jwCache.lists, selectedPlatform, mediaType]);
 
-  // Passo 1 & 2 do IMDb: busca external_ids no TMDB -> OMDb para os 10 visíveis
+  // Busca external_ids no TMDB -> OMDb (IMDb) + detalhes (duração/elenco)
   const fetchImdbForItem = async (item, withFullDetails = false) => {
     if (!item || !item.tmdbId) return;
 
@@ -835,16 +947,16 @@ export default function DezMaisAonde() {
         if (det) {
           const runtimeMin =
             item.kind === 'filmes'
-              ? Number(det.runtime || 0)
+              ? Number(det.runtime || item.durationMin || 0)
               : Number((det.episode_run_time && det.episode_run_time[0]) || 45);
           const durationLabel =
             item.kind === 'filmes'
               ? runtimeMin > 0
                 ? `${Math.floor(runtimeMin / 60)}h ${String(runtimeMin % 60).padStart(2, '0')}m`
-                : 'Filme'
+                : null
               : det.number_of_seasons
               ? `${det.number_of_seasons} temporada${det.number_of_seasons > 1 ? 's' : ''}`
-              : 'Série';
+              : null;
           const castNames = (det.credits?.cast || []).slice(0, 2).map((c) => c.name).join(', ');
           const directorObj = (det.credits?.crew || []).find((c) => c.job === 'Director');
           extraFields = {
@@ -899,10 +1011,11 @@ export default function DezMaisAonde() {
   };
 
   useEffect(() => {
-    displayedList.slice(0, 10).forEach((item) => {
-      if (item.tmdbId) fetchImdbForItem(item, false);
+    const visibleSlice = activeTab === 'cinemas' ? filteredCinemaMovies.slice(0, 10) : displayedList.slice(0, 10);
+    visibleSlice.forEach((item) => {
+      if (item.tmdbId) fetchImdbForItem(item, activeTab === 'cinemas');
     });
-  }, [displayedList]);
+  }, [displayedList, filteredCinemaMovies, activeTab]);
 
   // Validação de trailer via YouTube oEmbed
   const resolveAndValidateTrailer = async (item) => {
@@ -953,7 +1066,6 @@ export default function DezMaisAonde() {
     }
   };
 
-  // Rótulo honesto de cada lista
   const honestListHeader = useMemo(() => {
     if (jwCache.isTmdbEmergencyFallback) {
       return 'Contingência temporária (JustWatch indisponível) — fonte: TMDB';
@@ -969,7 +1081,6 @@ export default function DezMaisAonde() {
     return `Populares na ${platName} no Brasil — fonte: JustWatch${suffix}`;
   }, [jwCache.isTmdbEmergencyFallback, jwCache.isFallbackYesterday, trendScope, mediaType, selectedPlatform]);
 
-  // Comparação lado a lado "Em alta no Brasil vs no mundo"
   const brVsWorldSideBySide = useMemo(() => {
     const brList = (jwCache.lists?.[`all-${mediaType}`] || []).slice(0, 5);
     const worldList = (jwCache.lists?.[`world-${mediaType}`] || []).slice(0, 5);
@@ -1046,27 +1157,47 @@ export default function DezMaisAonde() {
     setSearchQuery('');
   };
 
-  const updatedAgoText = useMemo(() => {
-    const refIso = jwCache.updatedAtIso || state.lastUpdatedIso;
-    if (!refIso) return 'Sincronizando ranking JustWatch...';
-    const diffMs = Math.max(0, Date.now() - new Date(refIso).getTime());
+  const formatHoursAgo = (iso) => {
+    if (!iso) return 'Atualizado recentemente';
+    const diffMs = Math.max(0, Date.now() - new Date(iso).getTime());
     const hours = Math.floor(diffMs / (1000 * 60 * 60));
     if (hours === 0) return 'Atualizado há menos de 1 hora';
     if (hours === 1) return 'Atualizado há 1 hora';
     return `Atualizado há ${hours} horas`;
-  }, [jwCache.updatedAtIso, state.lastUpdatedIso]);
+  };
+
+  const updatedAgoText = useMemo(
+    () => formatHoursAgo(jwCache.updatedAtIso || state.lastUpdatedIso),
+    [jwCache.updatedAtIso, state.lastUpdatedIso]
+  );
+
+  const cinemasUpdatedAgoText = useMemo(
+    () => formatHoursAgo(cinemasCache.updatedAtIso),
+    [cinemasCache.updatedAtIso]
+  );
+
+  const todayFortalezaFormatted = useMemo(
+    () =>
+      new Intl.DateTimeFormat('pt-BR', {
+        timeZone: 'America/Sao_Paulo',
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+      }).format(new Date()),
+    []
+  );
 
   const dailyNumberOne = activeTop10[0] || fullExpandedCatalog[0] || null;
 
   const savedItems = useMemo(() => {
     const map = new Map();
-    fullExpandedCatalog.forEach((it) => {
+    [...fullExpandedCatalog, ...enrichedCinemaMovies].forEach((it) => {
       if (state.savedIds.includes(it.itemKey) && !map.has(it.itemKey)) {
         map.set(it.itemKey, it);
       }
     });
     return Array.from(map.values());
-  }, [fullExpandedCatalog, state.savedIds]);
+  }, [fullExpandedCatalog, enrichedCinemaMovies, state.savedIds]);
 
   const savedAlerts = useMemo(
     () => savedItems.filter((t) => t.leavingSoon || t.move === 'new' || t.isReleaseThisWeek),
@@ -1193,7 +1324,7 @@ export default function DezMaisAonde() {
     if (!imdbInfo && !hasTmdbRating) {
       return (
         <div className={`mt-1 text-[11px] font-semibold ${isDark ? 'text-zinc-400' : 'text-slate-600'}`}>
-          JustWatch Brasil • Sem nota cadastrada
+          {item.isInCinema ? 'Em cartaz em Fortaleza' : 'JustWatch Brasil'} • Sem nota cadastrada
         </div>
       );
     }
@@ -1258,7 +1389,7 @@ export default function DezMaisAonde() {
 
     ctx.fillStyle = '#F59E0B';
     ctx.font = '900 40px system-ui, sans-serif';
-    ctx.fillText('DEZ MAIS AONDE • BRASIL', 76, 130);
+    ctx.fillText('DEZ MAIS AONDE • FORTALEZA / BR', 76, 130);
 
     if (mode === 'single' && singleItem) {
       const imdbInfo = getImdbInfoForItem(singleItem);
@@ -1266,11 +1397,15 @@ export default function DezMaisAonde() {
         ? `IMDb ${imdbInfo.rating}${singleItem.tmdbRating ? ` • TMDB ${singleItem.tmdbRating.toFixed(1)}` : ''}`
         : singleItem.tmdbRating
         ? `TMDB ${singleItem.tmdbRating.toFixed(1)}`
-        : 'Populares JustWatch';
+        : singleItem.platformName;
 
       ctx.fillStyle = '#22C55E';
       ctx.font = '800 34px system-ui, sans-serif';
-      ctx.fillText(`#${singleItem.rank} • ${singleItem.platformName}`, 76, 210);
+      ctx.fillText(
+        singleItem.isInCinema ? 'NOS CINEMAS • FORTALEZA' : `#${singleItem.rank} • ${singleItem.platformName}`,
+        76,
+        210
+      );
 
       ctx.fillStyle = '#FFFFFF';
       ctx.font = '900 58px system-ui, sans-serif';
@@ -1316,12 +1451,12 @@ export default function DezMaisAonde() {
 
     ctx.fillStyle = '#71717A';
     ctx.font = '700 26px system-ui, sans-serif';
-    ctx.fillText(`Ranking: JustWatch • Pôsteres e notas: TMDB • Nota IMDb: OMDb`, 76, 1820);
+    ctx.fillText(`Ranking: JustWatch • Cinemas: Ingresso.com • Pôsteres/Notas: TMDB & OMDb`, 76, 1820);
 
     const a = document.createElement('a');
     a.download =
       mode === 'single' && singleItem
-        ? `dez-mais-${singleItem.jwId}.png`
+        ? `dez-mais-${singleItem.jwId || singleItem.ingressoId}.png`
         : mode === 'watchlist'
         ? 'minha-lista-dez-mais.png'
         : `populares-${mediaType}-br.png`;
@@ -1331,6 +1466,13 @@ export default function DezMaisAonde() {
   };
 
   const renderMoveBadge = (item) => {
+    if (item.isInCinema) {
+      return (
+        <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-400 text-zinc-950">
+          NOS CINEMAS
+        </span>
+      );
+    }
     if (item.move === 'new') {
       return (
         <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-400 text-zinc-950">
@@ -1451,7 +1593,7 @@ export default function DezMaisAonde() {
           </div>
         </div>
 
-        {/* Barra de status diário às 06:00 (Brasília) + "Atualizado há X horas" */}
+        {/* Barra de status */}
         <div
           className={`border-t px-4 py-1.5 text-[11px] ${
             isDark ? 'bg-zinc-900/90 border-zinc-800/80 text-zinc-400' : 'bg-slate-100 border-slate-200 text-slate-600'
@@ -1459,55 +1601,62 @@ export default function DezMaisAonde() {
         >
           <div className="max-w-4xl mx-auto flex items-center justify-between gap-2">
             <span className="truncate">
-              <strong className={isDark ? 'text-amber-400' : 'text-amber-700'}>{updatedAgoText}</strong> •
-              Sincronização diária às 06:00 (Brasília) • Catálogo: {fullExpandedCatalog.length} títulos
+              <strong className={isDark ? 'text-amber-400' : 'text-amber-700'}>
+                {activeTab === 'cinemas' ? cinemasUpdatedAgoText : updatedAgoText}
+              </strong>{' '}
+              • {activeTab === 'cinemas' ? 'Fortaleza / CE' : 'Sincronização diária às 06:00 (Brasília)'}
             </span>
             <button
-              onClick={() => syncJustWatchRankings(true)}
-              disabled={loadingCatalog}
+              onClick={() => {
+                syncJustWatchRankings(true);
+                syncFortalezaCinemas(true);
+              }}
+              disabled={loadingCatalog || loadingCinemas}
               className="inline-flex items-center gap-1 text-amber-500 font-bold shrink-0"
             >
-              <RefreshCw className={`w-3 h-3 ${loadingCatalog ? 'animate-spin' : ''}`} />
-              <span>{loadingCatalog ? 'Sincronizando...' : 'Atualizar'}</span>
+              <RefreshCw className={`w-3 h-3 ${loadingCatalog || loadingCinemas ? 'animate-spin' : ''}`} />
+              <span>{loadingCatalog || loadingCinemas ? 'Atualizando...' : 'Atualizar'}</span>
             </button>
           </div>
         </div>
       </header>
 
       <main className="max-w-4xl mx-auto px-4 pt-4 space-y-4">
-        {jwCache.isFallbackYesterday && (
-          <div className="rounded-2xl p-3 border border-amber-400/40 bg-amber-500/10 text-amber-300 text-xs flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>
-              <strong>Última atualização de ontem:</strong> o JustWatch não respondeu agora; exibindo a última lista salva.
-            </span>
-          </div>
-        )}
-
-        {!state.changedTodayBannerDismissed && !jwCache.isFallbackYesterday && (
-          <div
-            className={`rounded-2xl p-3 border flex items-center justify-between gap-3 text-xs ${
-              isDark ? 'bg-amber-500/10 border-amber-400/30 text-amber-200' : 'bg-amber-50 border-amber-300 text-amber-950'
-            }`}
-          >
-            <div className="flex items-center gap-2">
-              <Bell className="w-4 h-4 text-amber-400 shrink-0" />
-              <span>
-                <strong>O ranking mudou hoje!</strong> Populares no Brasil atualizados via JustWatch.
-              </span>
-            </div>
-            <button
-              onClick={() => setState((prev) => ({ ...prev, changedTodayBannerDismissed: true }))}
-              className="text-[11px] font-bold underline shrink-0"
-            >
-              Dispensar
-            </button>
-          </div>
-        )}
-
-        {/* ABA 1: TOP 10 HOJE */}
+        {/* ============================================================
+            ABA 1: TOP 10 HOJE (STREAMING)
+           ============================================================ */}
         {activeTab === 'top10' && (
           <>
+            {jwCache.isFallbackYesterday && (
+              <div className="rounded-2xl p-3 border border-amber-400/40 bg-amber-500/10 text-amber-300 text-xs flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  <strong>Última atualização de ontem:</strong> o JustWatch não respondeu agora; exibindo a última lista salva.
+                </span>
+              </div>
+            )}
+
+            {!state.changedTodayBannerDismissed && !jwCache.isFallbackYesterday && (
+              <div
+                className={`rounded-2xl p-3 border flex items-center justify-between gap-3 text-xs ${
+                  isDark ? 'bg-amber-500/10 border-amber-400/30 text-amber-200' : 'bg-amber-50 border-amber-300 text-amber-950'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <Bell className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>
+                    <strong>O ranking mudou hoje!</strong> Populares no Brasil atualizados via JustWatch.
+                  </span>
+                </div>
+                <button
+                  onClick={() => setState((prev) => ({ ...prev, changedTodayBannerDismissed: true }))}
+                  className="text-[11px] font-bold underline shrink-0"
+                >
+                  Dispensar
+                </button>
+              </div>
+            )}
+
             {/* Widget Nº 1 do Dia + Desafio do Mês */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {dailyNumberOne && (
@@ -1549,7 +1698,7 @@ export default function DezMaisAonde() {
               </div>
             </div>
 
-            {/* Controles: Minhas plataformas, Brasil vs Mundo, Estreias OU Saindo em breve */}
+            {/* Controles */}
             <div className={`rounded-2xl p-2.5 border flex flex-wrap items-center justify-between gap-2 text-xs ${cardClass}`}>
               <div className="flex items-center gap-1.5">
                 <button
@@ -1593,7 +1742,7 @@ export default function DezMaisAonde() {
               </div>
             </div>
 
-            {/* Abas: Todas (4 plataformas juntas) + Netflix, Prime Video, Apple TV, Paramount */}
+            {/* Abas: Todas + 4 Plataformas */}
             <div className="flex gap-2 overflow-x-auto pb-1">
               <button
                 onClick={() => setSelectedPlatform('todas')}
@@ -1650,7 +1799,7 @@ export default function DezMaisAonde() {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Buscar em todo o catálogo (título, ator, tema)..."
+                  placeholder="Buscar no streaming e nos cinemas de Fortaleza..."
                   className={`w-full border rounded-2xl pl-9 pr-3 py-2.5 text-xs focus:outline-hidden focus:border-amber-400 ${cardClass}`}
                 />
               </div>
@@ -1791,7 +1940,6 @@ export default function DezMaisAonde() {
               </div>
             </div>
 
-            {/* Chips removíveis com X */}
             {activeFilterChips.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 {activeFilterChips.map((chip) => (
@@ -1820,35 +1968,12 @@ export default function DezMaisAonde() {
             ) : displayedList.length === 0 ? (
               <div className={`rounded-3xl p-6 border text-center space-y-3 ${cardClass}`}>
                 <p className="font-extrabold text-sm">Nenhum título encontrado para esta combinação</p>
-                <p className={`text-xs ${mutedClass}`}>
-                  {activeFilterChips.length > 0
-                    ? `Filtros ativos: ${activeFilterChips.map((c) => c.label).join(' + ')}.`
-                    : 'Clique em Atualizar para sincronizar o ranking do JustWatch.'}
-                </p>
-                <div className="flex flex-wrap justify-center gap-2">
-                  <button
-                    onClick={clearAllFilters}
-                    className="bg-amber-400 text-zinc-950 font-extrabold text-xs px-4 py-2 rounded-xl"
-                  >
-                    Limpar filtros
-                  </button>
-                  {onlyLeavingSoon && (
-                    <button
-                      onClick={() => setOnlyLeavingSoon(false)}
-                      className="px-3 py-2 rounded-xl border text-xs font-bold"
-                    >
-                      Ver só estreias
-                    </button>
-                  )}
-                  {onlyReleasesWeek && (
-                    <button
-                      onClick={() => setOnlyReleasesWeek(false)}
-                      className="px-3 py-2 rounded-xl border text-xs font-bold"
-                    >
-                      Ver só saindo em breve
-                    </button>
-                  )}
-                </div>
+                <button
+                  onClick={clearAllFilters}
+                  className="bg-amber-400 text-zinc-950 font-extrabold text-xs px-4 py-2 rounded-xl"
+                >
+                  Limpar filtros
+                </button>
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1882,9 +2007,11 @@ export default function DezMaisAonde() {
                             }}
                             className="w-full h-full object-cover"
                           />
-                          <div className="absolute top-1.5 left-1.5 w-8 h-8 rounded-xl bg-zinc-950/90 border border-amber-400/60 text-amber-400 font-black text-sm flex items-center justify-center">
-                            {positionNumber}º
-                          </div>
+                          {!item.isInCinema && (
+                            <div className="absolute top-1.5 left-1.5 w-8 h-8 rounded-xl bg-zinc-950/90 border border-amber-400/60 text-amber-400 font-black text-sm flex items-center justify-center">
+                              {positionNumber}º
+                            </div>
+                          )}
                         </div>
 
                         <div className="flex-1 min-w-0 flex flex-col justify-between">
@@ -1915,17 +2042,6 @@ export default function DezMaisAonde() {
                               {item.synopsis}
                             </p>
                           </div>
-
-                          <div className="flex flex-wrap items-center gap-1.5 mt-2 text-[10px]">
-                            <span className="px-2 py-0.5 rounded bg-zinc-800 text-zinc-200 font-semibold">
-                              {item.audioMode}
-                            </span>
-                            {item.ptSubtitles && (
-                              <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-400 font-bold">
-                                Legendas PT-BR
-                              </span>
-                            )}
-                          </div>
                         </div>
                       </div>
 
@@ -1936,7 +2052,7 @@ export default function DezMaisAonde() {
                             onClick={() => handleOpenDetail(item)}
                             className="px-2.5 py-1.5 rounded-xl bg-amber-400 text-zinc-950 font-extrabold"
                           >
-                            Detalhes
+                            {item.isInCinema ? 'Sessões' : 'Detalhes'}
                           </button>
                           <button
                             onClick={() => handleOpenTrailer(item)}
@@ -2119,21 +2235,386 @@ export default function DezMaisAonde() {
               </section>
             )}
 
-            {/* Rodapé transparente exigido pelo Passo 4 */}
             <footer className={`text-center text-[11px] py-3 font-semibold ${mutedClass}`}>
               Ranking: JustWatch • Pôsteres e notas: TMDB • Nota IMDb: OMDb
             </footer>
           </>
         )}
 
-        {/* ABA 2: MINHA LISTA & AVISOS */}
+        {/* ============================================================
+            NOVA SEÇÃO: "NOS CINEMAS — FORTALEZA"
+           ============================================================ */}
+        {activeTab === 'cinemas' && (
+          <section className="space-y-4">
+            {/* Topo da seção: "Em cartaz em Fortaleza" + data de hoje + "Atualizado há X horas" */}
+            <div className={`rounded-3xl p-4 border space-y-2 ${cardClass}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-black text-base flex items-center gap-2">
+                    <Ticket className="w-5 h-5 text-amber-400" />
+                    <span>Em cartaz em Fortaleza</span>
+                  </h2>
+                  <p className={`text-xs mt-0.5 ${mutedClass}`}>
+                    Hoje ({todayFortalezaFormatted}) • {cinemasUpdatedAgoText}
+                  </p>
+                </div>
+
+                <span className="text-[11px] font-extrabold px-3 py-1 rounded-full bg-amber-400/20 text-amber-400 border border-amber-400/40">
+                  {cinemasCache.mode === 'live'
+                    ? 'Em cartaz hoje em Fortaleza — fonte: Ingresso.com'
+                    : 'Em cartaz no Brasil — fonte: TMDB'}
+                </span>
+              </div>
+
+              {cinemasCache.isFallbackYesterday && (
+                <p className="text-xs text-amber-400 font-bold">
+                  Aviso: última atualização de ontem exibida do cache local.
+                </p>
+              )}
+
+              {/* Aviso do Plano B quando a API do Ingresso.com não responder */}
+              {cinemasCache.mode === 'plan_b' && (
+                <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-400/40 text-amber-300 text-xs flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>
+                    <strong>Horários ao vivo indisponíveis no momento — confira no Ingresso.com.</strong>
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* Busca rápida dentro de Nos Cinemas */}
+            <div className="relative">
+              <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Buscar filme em cartaz em Fortaleza..."
+                className={`w-full border rounded-2xl pl-9 pr-3 py-2.5 text-xs focus:outline-hidden focus:border-amber-400 ${cardClass}`}
+              />
+            </div>
+
+            {/* Filtro por cinema: chips com "Todos" + os 10 cinemas verificados de Fortaleza */}
+            <div className="space-y-1.5">
+              <p className={`text-[11px] font-bold ${mutedClass}`}>
+                Filtrar por cinema de Fortaleza (8 comerciais + 2 salas de arte):
+              </p>
+              <div className="flex gap-2 overflow-x-auto pb-1.5">
+                <button
+                  onClick={() => setSelectedCinemaId('todos')}
+                  className={`px-3.5 py-2 rounded-2xl text-xs font-extrabold whitespace-nowrap border transition ${
+                    selectedCinemaId === 'todos'
+                      ? 'bg-amber-400 text-zinc-950 border-amber-400'
+                      : `${cardClass} hover:border-amber-400/50`
+                  }`}
+                >
+                  Todos (10 cinemas)
+                </button>
+                {VERIFIED_FORTALEZA_CINEMAS.map((cin) => {
+                  const active = selectedCinemaId === cin.id;
+                  return (
+                    <button
+                      key={cin.id}
+                      onClick={() => setSelectedCinemaId(cin.id)}
+                      className={`px-3.5 py-2 rounded-2xl text-xs font-extrabold whitespace-nowrap border transition ${
+                        active
+                          ? 'bg-amber-400 text-zinc-950 border-amber-400'
+                          : `${cardClass} hover:border-amber-400/50`
+                      }`}
+                    >
+                      {cin.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Lista de filmes em cartaz */}
+            {loadingCinemas && filteredCinemaMovies.length === 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {[1, 2, 3, 4].map((n) => (
+                  <div key={n} className={`rounded-3xl border p-4 h-44 animate-pulse ${cardClass}`} />
+                ))}
+              </div>
+            ) : filteredCinemaMovies.length === 0 ? (
+              <div className={`rounded-3xl p-6 border text-center space-y-2 ${cardClass}`}>
+                <p className="font-bold text-sm">Nenhum filme encontrado para este filtro de cinema</p>
+                <button
+                  onClick={() => {
+                    setSelectedCinemaId('todos');
+                    setSearchQuery('');
+                  }}
+                  className="bg-amber-400 text-zinc-950 font-extrabold text-xs px-4 py-2 rounded-xl"
+                >
+                  Ver todos os cinemas
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {filteredCinemaMovies.map((movie) => {
+                  const det = detailsCache[movie.itemKey] || {};
+                  const isTrailerOpen = embeddedTrailerKey === movie.uniqueKey;
+                  const trailerState = trailerCache[movie.itemKey];
+                  const isEmbedBroken = Boolean(brokenEmbedKeys[movie.uniqueKey]);
+                  const durationText =
+                    det.durationLabel ||
+                    (movie.durationMin
+                      ? `${Math.floor(movie.durationMin / 60)}h ${String(movie.durationMin % 60).padStart(2, '0')}m`
+                      : null);
+
+                  return (
+                    <div
+                      key={movie.uniqueKey}
+                      className={`rounded-3xl border p-3.5 space-y-3 ${cardClass}`}
+                    >
+                      <div className="flex gap-3.5">
+                        <div
+                          onClick={() => handleOpenDetail(movie)}
+                          className="relative w-24 h-36 rounded-2xl overflow-hidden shrink-0 cursor-pointer bg-zinc-800"
+                        >
+                          <img
+                            src={movie.posterUrl || movie.fallbackPoster}
+                            alt={movie.title}
+                            loading="lazy"
+                            onError={(e) => {
+                              e.currentTarget.onerror = null;
+                              e.currentTarget.src = movie.fallbackPoster;
+                            }}
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+
+                        <div className="flex-1 min-w-0 flex flex-col justify-between">
+                          <div>
+                            <div className="flex items-center justify-between gap-1 flex-wrap">
+                              {movie.ratingAge ? (
+                                <span className="px-2 py-0.5 rounded bg-zinc-800 text-zinc-100 font-black text-[10px]">
+                                  Classificação: {movie.ratingAge}
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded bg-amber-400/20 text-amber-400 font-extrabold text-[10px]">
+                                  Em cartaz
+                                </span>
+                              )}
+
+                              {movie.cinemasCount > 0 && (
+                                <span className="text-[10px] font-bold text-emerald-400">
+                                  Em {movie.cinemasCount} {movie.cinemasCount === 1 ? 'cinema' : 'cinemas'} de Fortaleza
+                                </span>
+                              )}
+                            </div>
+
+                            <h3
+                              onClick={() => handleOpenDetail(movie)}
+                              className="font-extrabold text-sm leading-snug mt-1.5 cursor-pointer hover:text-amber-400"
+                            >
+                              {movie.title}
+                            </h3>
+
+                            <p className={`text-[11px] mt-0.5 ${mutedClass}`}>
+                              {movie.genre}
+                              {movie.year ? ` • ${movie.year}` : ''}
+                              {durationText ? ` • ${durationText}` : ''}
+                            </p>
+
+                            {renderRatingsRow(movie, false)}
+
+                            <p className={`text-xs mt-1.5 line-clamp-2 ${mutedClass}`}>
+                              {movie.synopsis}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Quando um cinema específico está selecionado no modo ao vivo, mostra as sessões daquele cinema */}
+                      {movie.selectedCinemaEntry && movie.selectedCinemaEntry.sessions.length > 0 && (
+                        <div className={`p-2.5 rounded-2xl border space-y-1.5 text-xs ${isDark ? 'bg-zinc-950/60 border-zinc-800' : 'bg-slate-50 border-slate-200'}`}>
+                          <p className="font-bold text-amber-400">
+                            Sessões em {movie.selectedCinemaEntry.name}:
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {movie.selectedCinemaEntry.sessions.map((ses, sIdx) => {
+                              const past = isSessionPastBrasilia(ses);
+                              return (
+                                <a
+                                  key={sIdx}
+                                  href={ses.buyUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
+                                    past
+                                      ? 'opacity-40 line-through pointer-events-none border-zinc-700 text-zinc-500'
+                                      : 'border-amber-400/50 bg-amber-400/10 text-amber-300 hover:bg-amber-400 hover:text-zinc-950'
+                                  }`}
+                                >
+                                  {ses.isTomorrow ? `Amanhã ${ses.time}` : ses.time}
+                                  {ses.room ? ` • ${ses.room}` : ''}
+                                  {ses.format ? ` (${ses.format})` : ''}
+                                </a>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Ações do card de cinema */}
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-zinc-800/70 text-[11px]">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            onClick={() => handleOpenDetail(movie)}
+                            className="px-2.5 py-1.5 rounded-xl bg-amber-400 text-zinc-950 font-extrabold"
+                          >
+                            Ver cinemas e horários
+                          </button>
+                          <button
+                            onClick={() => handleOpenTrailer(movie)}
+                            className={`px-2.5 py-1.5 rounded-xl border font-bold inline-flex items-center gap-1 ${
+                              isTrailerOpen ? 'bg-rose-500 text-white border-rose-500' : ''
+                            }`}
+                          >
+                            <Play className="w-3 h-3" /> Trailer
+                          </button>
+                        </div>
+
+                        <a
+                          href={movie.ingressoUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-2.5 py-1.5 rounded-xl bg-emerald-500 text-zinc-950 font-extrabold inline-flex items-center gap-1"
+                        >
+                          <Ticket className="w-3 h-3" /> Comprar ingresso
+                        </a>
+                      </div>
+
+                      {isTrailerOpen && (
+                        <div className="rounded-2xl overflow-hidden border border-zinc-700 bg-black p-2 space-y-2">
+                          {!movie.tmdbId ? (
+                            <div className="p-3 flex items-center justify-between gap-2 text-xs">
+                              <span>Buscar trailer oficial no YouTube:</span>
+                              <a
+                                href={movie.youtubeSearchUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 bg-amber-400 text-zinc-950 font-extrabold px-3 py-1.5 rounded-lg"
+                              >
+                                Abrir no YouTube <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            </div>
+                          ) : !trailerState ? (
+                            <div className="py-6 text-center text-xs text-zinc-400">
+                              Validando trailer oficial no YouTube...
+                            </div>
+                          ) : trailerState.status === 'valid' && trailerState.videoId && !isEmbedBroken ? (
+                            <div className="aspect-video w-full rounded-xl overflow-hidden bg-zinc-950">
+                              <iframe
+                                title={`Trailer ${movie.title}`}
+                                src={`https://www.youtube-nocookie.com/embed/${trailerState.videoId}?rel=0`}
+                                className="w-full h-full"
+                                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                                allowFullScreen
+                                onError={() =>
+                                  setBrokenEmbedKeys((prev) => ({ ...prev, [movie.uniqueKey]: true }))
+                                }
+                              />
+                            </div>
+                          ) : (
+                            <div className="relative rounded-xl overflow-hidden bg-zinc-900 flex items-center gap-3 p-3">
+                              <img
+                                src={movie.posterUrl || movie.fallbackPoster}
+                                alt={movie.title}
+                                className="w-14 h-20 rounded-lg object-cover shrink-0"
+                              />
+                              <div className="space-y-1.5 text-xs">
+                                <p className="font-bold text-white">
+                                  Incorporação externa bloqueada pelo canal oficial
+                                </p>
+                                <a
+                                  href={
+                                    trailerState?.videoId
+                                      ? `https://www.youtube.com/watch?v=${trailerState.videoId}`
+                                      : movie.youtubeSearchUrl
+                                  }
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1.5 bg-amber-400 text-zinc-950 font-extrabold px-3 py-1.5 rounded-lg"
+                                >
+                                  Abrir no YouTube <ExternalLink className="w-3.5 h-3.5" />
+                                </a>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Lista verificada dos 10 cinemas de Fortaleza (8 comerciais + 2 salas de arte) com botão direto para o Ingresso.com */}
+            <div className={`rounded-3xl p-4 border space-y-3 text-xs ${cardClass}`}>
+              <div>
+                <h3 className="font-extrabold text-sm">
+                  Cinemas de Fortaleza — Lista verificada (8 comerciais + 2 salas de arte)
+                </h3>
+                <p className={mutedClass}>
+                  Toque para ver a programação e comprar ingresso no Ingresso.com
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {VERIFIED_FORTALEZA_CINEMAS.map((cin) => (
+                  <div
+                    key={cin.id}
+                    className={`p-3 rounded-2xl border flex items-center justify-between gap-2 ${
+                      isDark ? 'bg-zinc-950/60 border-zinc-800' : 'bg-slate-50 border-slate-200'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <p className="font-extrabold text-xs">{cin.name}</p>
+                        {cin.features.map((f) => (
+                          <span
+                            key={f}
+                            className="px-1.5 py-0.5 rounded text-[9px] font-black bg-amber-400/20 text-amber-400"
+                          >
+                            {f}
+                          </span>
+                        ))}
+                      </div>
+                      <p className={`text-[11px] mt-0.5 ${mutedClass}`}>{cin.venue}</p>
+                    </div>
+
+                    <a
+                      href={cin.ingressoUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-2.5 py-1.5 rounded-xl bg-amber-400 text-zinc-950 font-extrabold text-[11px] shrink-0"
+                    >
+                      Ver sessões e comprar
+                    </a>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <footer className={`text-center text-[11px] py-3 font-semibold ${mutedClass}`}>
+              Sessões: Ingresso.com • Pôsteres e notas: TMDB & OMDb
+            </footer>
+          </section>
+        )}
+
+        {/* ============================================================
+            ABA 3: MINHA LISTA & AVISOS
+           ============================================================ */}
         {activeTab === 'minhalista' && (
           <section className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="font-black text-base">Minha Lista & Avisos</h2>
                 <p className={`text-xs ${mutedClass}`}>
-                  Começa vazia • Salve títulos para acompanhar alertas do ranking
+                  Começa vazia • Salve títulos para acompanhar alertas
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -2249,7 +2730,9 @@ export default function DezMaisAonde() {
           </section>
         )}
 
-        {/* ABA 3: PLATAFORMAS & COMPARADOR */}
+        {/* ============================================================
+            ABA 4: PLATAFORMAS & COMPARADOR
+           ============================================================ */}
         {activeTab === 'plataformas' && (
           <section className="space-y-4">
             <div>
@@ -2325,12 +2808,14 @@ export default function DezMaisAonde() {
           </section>
         )}
 
-        {/* ABA 4: MAIS */}
+        {/* ============================================================
+            ABA 5: MAIS (QUIZ, CALENDÁRIO, CONVITE)
+           ============================================================ */}
         {activeTab === 'mais' && (
           <section className="space-y-4">
             <div className={`rounded-3xl p-4 border space-y-3 text-xs ${cardClass}`}>
               <h2 className="font-extrabold text-sm flex items-center gap-1.5">
-                <Calendar className="w-4 h-4 text-amber-400" /> Destaques do Ranking JustWatch & Lançamentos
+                <Calendar className="w-4 h-4 text-amber-400" /> Destaques do Ranking & Lançamentos
               </h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className={`p-3 rounded-2xl border ${isDark ? 'bg-zinc-950/60 border-zinc-800' : 'bg-slate-50 border-slate-200'}`}>
@@ -2342,15 +2827,12 @@ export default function DezMaisAonde() {
                   ))}
                 </div>
                 <div className={`p-3 rounded-2xl border ${isDark ? 'bg-zinc-950/60 border-zinc-800' : 'bg-slate-50 border-slate-200'}`}>
-                  <p className="font-bold text-amber-400 mb-1">Lançamentos recentes no catálogo</p>
-                  {fullExpandedCatalog
-                    .filter((x) => x.isReleaseThisWeek)
-                    .slice(0, 5)
-                    .map((t) => (
-                      <p key={`cal-${t.uniqueKey}`} className={mutedClass}>
-                        • {t.year} — {t.title} ({t.platformName})
-                      </p>
-                    ))}
+                  <p className="font-bold text-amber-400 mb-1">Em cartaz em Fortaleza hoje</p>
+                  {enrichedCinemaMovies.slice(0, 5).map((t) => (
+                    <p key={`cal-${t.uniqueKey}`} className={mutedClass}>
+                      • {t.title}
+                    </p>
+                  ))}
                 </div>
               </div>
             </div>
@@ -2408,7 +2890,7 @@ export default function DezMaisAonde() {
               </div>
               <button
                 onClick={() => {
-                  const txt = 'Veja o que está popular hoje na Netflix, Prime Video, Apple TV e Paramount no Brasil: Dez Mais Aonde!';
+                  const txt = 'Veja o que está popular hoje no streaming e nos cinemas de Fortaleza: Dez Mais Aonde!';
                   window.open(`https://wa.me/?text=${encodeURIComponent(txt)}`, '_blank', 'noopener,noreferrer');
                 }}
                 className="bg-emerald-500 text-zinc-950 font-extrabold px-3.5 py-2 rounded-xl"
@@ -2420,13 +2902,13 @@ export default function DezMaisAonde() {
         )}
       </main>
 
-      {/* Navegação Inferior */}
+      {/* Navegação Inferior (mantém as abas atuais + nova aba "Nos Cinemas") */}
       <nav
         className={`fixed bottom-0 inset-x-0 border-t backdrop-blur-md z-30 ${
           isDark ? 'bg-zinc-950/95 border-zinc-800' : 'bg-white/95 border-slate-200'
         }`}
       >
-        <div className="max-w-4xl mx-auto grid grid-cols-4 py-2 text-[11px] font-bold">
+        <div className="max-w-4xl mx-auto grid grid-cols-5 py-2 text-[10px] sm:text-[11px] font-bold">
           <button
             onClick={() => setActiveTab('top10')}
             className={`flex flex-col items-center gap-1 ${activeTab === 'top10' ? 'text-amber-400' : mutedClass}`}
@@ -2436,11 +2918,19 @@ export default function DezMaisAonde() {
           </button>
 
           <button
+            onClick={() => setActiveTab('cinemas')}
+            className={`flex flex-col items-center gap-1 ${activeTab === 'cinemas' ? 'text-amber-400' : mutedClass}`}
+          >
+            <Ticket className="w-5 h-5" />
+            <span>Nos Cinemas</span>
+          </button>
+
+          <button
             onClick={() => setActiveTab('minhalista')}
             className={`relative flex flex-col items-center gap-1 ${activeTab === 'minhalista' ? 'text-amber-400' : mutedClass}`}
           >
             <Bookmark className="w-5 h-5" />
-            <span>Minha Lista ({savedItems.length})</span>
+            <span>Minha Lista</span>
             {savedAlerts.length > 0 && (
               <span className="absolute top-0 right-1/3 w-2 h-2 rounded-full bg-emerald-400" />
             )}
@@ -2464,13 +2954,19 @@ export default function DezMaisAonde() {
         </div>
       </nav>
 
-      {/* MODAL DETALHE DO TÍTULO */}
+      {/* MODAL DETALHE DO TÍTULO (STREAMING OU NOS CINEMAS EM FORTALEZA) */}
       {detailItem && (
         <div className="fixed inset-0 bg-black/80 z-50 flex items-end sm:items-center justify-center p-3">
           <div className={`w-full max-w-lg rounded-3xl border p-5 space-y-3.5 max-h-[90vh] overflow-y-auto text-xs ${cardClass}`}>
             {(() => {
               const det = detailsCache[detailItem.itemKey] || {};
               const trState = trailerCache[detailItem.itemKey];
+              const durationText =
+                det.durationLabel ||
+                (detailItem.durationMin
+                  ? `${Math.floor(detailItem.durationMin / 60)}h ${String(detailItem.durationMin % 60).padStart(2, '0')}m`
+                  : '');
+
               return (
                 <>
                   <div className="flex items-start justify-between gap-3">
@@ -2486,13 +2982,16 @@ export default function DezMaisAonde() {
                       />
                       <div>
                         <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded ${detailItem.platformBadgeBg}`}>
-                          {detailItem.platformName} • #{detailItem.rank} JustWatch
+                          {detailItem.isInCinema
+                            ? 'Em cartaz em Fortaleza'
+                            : `${detailItem.platformName} • #${detailItem.rank} JustWatch`}
                         </span>
                         <h3 className="font-black text-base mt-1">{detailItem.title}</h3>
                         <p className={mutedClass}>
                           {detailItem.genre}
                           {detailItem.year ? ` • ${detailItem.year}` : ''}
-                          {det.durationLabel ? ` • ${det.durationLabel}` : ''}
+                          {durationText ? ` • ${durationText}` : ''}
+                          {detailItem.ratingAge ? ` • Classificação ${detailItem.ratingAge}` : ''}
                         </p>
                         {renderRatingsRow(detailItem, true)}
                       </div>
@@ -2504,16 +3003,101 @@ export default function DezMaisAonde() {
 
                   <p className="text-sm leading-relaxed">{detailItem.synopsis}</p>
 
-                  <div className={`p-3 rounded-2xl border space-y-1 ${isDark ? 'bg-zinc-950/60 border-zinc-800' : 'bg-slate-50 border-slate-200'}`}>
-                    {det.actor && (
+                  {/* Seção específica quando o filme está "Nos Cinemas — Fortaleza" */}
+                  {detailItem.isInCinema ? (
+                    <div className={`p-3 rounded-2xl border space-y-2.5 ${isDark ? 'bg-zinc-950/60 border-zinc-800' : 'bg-slate-50 border-slate-200'}`}>
+                      <div className="flex items-center justify-between">
+                        <p className="font-extrabold text-amber-400">
+                          Cinemas em Fortaleza ({detailItem.cinemas.length > 0 ? detailItem.cinemas.length : VERIFIED_FORTALEZA_CINEMAS.length})
+                        </p>
+                        <a
+                          href={detailItem.ingressoUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-2.5 py-1 rounded-lg bg-emerald-500 text-zinc-950 font-extrabold text-[11px]"
+                        >
+                          Comprar ingresso
+                        </a>
+                      </div>
+
+                      {detailItem.cinemas.length > 0 ? (
+                        <div className="space-y-2">
+                          {detailItem.cinemas.map((c) => (
+                            <div key={c.cinemaId} className="p-2.5 rounded-xl border border-zinc-800 space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <div>
+                                  <p className="font-bold">{c.name}</p>
+                                  <p className={`text-[11px] ${mutedClass}`}>{c.venue}</p>
+                                </div>
+                                <a
+                                  href={c.sessions[0]?.buyUrl || detailItem.ingressoUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="px-2.5 py-1 rounded-lg bg-amber-400 text-zinc-950 font-extrabold text-[11px] shrink-0"
+                                >
+                                  Comprar ingresso
+                                </a>
+                              </div>
+                              <div className="flex flex-wrap gap-1">
+                                {c.sessions.map((ses, idx) => {
+                                  const past = isSessionPastBrasilia(ses);
+                                  return (
+                                    <a
+                                      key={idx}
+                                      href={ses.buyUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className={`px-2 py-0.5 rounded border text-[11px] font-bold ${
+                                        past
+                                          ? 'opacity-40 line-through pointer-events-none border-zinc-700 text-zinc-500'
+                                          : 'border-amber-400/40 text-amber-300'
+                                      }`}
+                                    >
+                                      {ses.isTomorrow ? `Amanhã ${ses.time}` : ses.time}
+                                      {ses.room ? ` • ${ses.room}` : ''}
+                                      {ses.format ? ` (${ses.format})` : ''}
+                                    </a>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          <p className={mutedClass}>
+                            Horários ao vivo indisponíveis no momento — escolha um cinema de Fortaleza abaixo para conferir no Ingresso.com:
+                          </p>
+                          <div className="grid grid-cols-1 gap-1.5 max-h-44 overflow-y-auto">
+                            {VERIFIED_FORTALEZA_CINEMAS.map((cin) => (
+                              <div key={cin.id} className="flex items-center justify-between py-1 border-b border-zinc-800/60">
+                                <span>{cin.name}</span>
+                                <a
+                                  href={cin.ingressoUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-amber-400 font-bold"
+                                >
+                                  Ingresso.com →
+                                </a>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className={`p-3 rounded-2xl border space-y-1 ${isDark ? 'bg-zinc-950/60 border-zinc-800' : 'bg-slate-50 border-slate-200'}`}>
+                      {det.actor && (
+                        <p className={mutedClass}>
+                          Elenco / Direção: {det.actor} • Dir.: {det.director}
+                        </p>
+                      )}
                       <p className={mutedClass}>
-                        Elenco / Direção: {det.actor} • Dir.: {det.director}
+                        Onde assistir: {detailItem.platformName} (Ranking JustWatch Brasil)
                       </p>
-                    )}
-                    <p className={mutedClass}>
-                      Onde assistir: {detailItem.platformName} (Ranking JustWatch Brasil)
-                    </p>
-                  </div>
+                    </div>
+                  )}
 
                   <div className="flex items-center gap-1.5 flex-wrap">
                     {[
@@ -2556,41 +3140,6 @@ export default function DezMaisAonde() {
                     </button>
                   </div>
 
-                  <div className="space-y-2">
-                    <p className="font-bold">Comentários</p>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={newCommentText}
-                        onChange={(e) => setNewCommentText(e.target.value)}
-                        placeholder="Escreva um comentário curto..."
-                        className={`flex-1 px-3 py-2 rounded-xl border ${cardClass}`}
-                      />
-                      <button
-                        onClick={() => {
-                          const txt = newCommentText.trim();
-                          if (!txt) return;
-                          setState((prev) => ({
-                            ...prev,
-                            comments: {
-                              ...prev.comments,
-                              [detailItem.itemKey]: [txt, ...(prev.comments[detailItem.itemKey] || [])],
-                            },
-                          }));
-                          setNewCommentText('');
-                        }}
-                        className="px-3 py-2 rounded-xl bg-amber-400 text-zinc-950 font-extrabold"
-                      >
-                        Enviar
-                      </button>
-                    </div>
-                    {(state.comments[detailItem.itemKey] || []).map((c, idx) => (
-                      <p key={idx} className={`p-2 rounded-xl border ${isDark ? 'bg-zinc-950/60 border-zinc-800' : 'bg-slate-50 border-slate-200'}`}>
-                        • {c}
-                      </p>
-                    ))}
-                  </div>
-
                   <div className="flex gap-2 pt-1">
                     <a
                       href={
@@ -2602,7 +3151,7 @@ export default function DezMaisAonde() {
                       rel="noopener noreferrer"
                       className="flex-1 bg-amber-400 text-zinc-950 font-extrabold py-2.5 rounded-xl text-center"
                     >
-                      Abrir no YouTube
+                      Abrir Trailer no YouTube
                     </a>
                     <button
                       onClick={() => toggleSaved(detailItem.itemKey)}
@@ -2744,8 +3293,8 @@ export default function DezMaisAonde() {
               <button
                 onClick={() => {
                   const msg = shareSingleItem
-                    ? `Olha esse destaque no *Dez Mais Aonde*: *${shareSingleItem.title}* (#${shareSingleItem.rank} na ${shareSingleItem.platformName} segundo o JustWatch)!`
-                    : `Confira os *Populares de Hoje (${mediaType === 'filmes' ? 'Filmes' : 'Séries'})* no Brasil pelo *Dez Mais Aonde*!`;
+                    ? `Olha esse destaque no *Dez Mais Aonde*: *${shareSingleItem.title}* (${shareSingleItem.platformName})!`
+                    : `Confira os *Populares de Hoje* no streaming e nos cinemas de Fortaleza pelo *Dez Mais Aonde*!`;
                   window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
                 }}
                 className="bg-emerald-500 text-zinc-950 font-extrabold py-3 px-4 rounded-2xl flex items-center justify-center gap-1.5"

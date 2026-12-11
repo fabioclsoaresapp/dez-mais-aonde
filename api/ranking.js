@@ -1,6 +1,4 @@
-// Serverless proxy para a API GraphQL do JustWatch (evita CORS no navegador, sem chave, sem custo extra)
-// Arquitetura modular pronta para trocar para FlixPatrol no futuro sem reescrever o frontend.
-
+// Serverless proxy para a API GraphQL do JustWatch (sem chave, sem custo extra)
 const JUSTWATCH_ENDPOINT = 'https://apis.justwatch.com/graphql';
 
 const GET_PACKAGES_QUERY = `
@@ -46,7 +44,7 @@ async function queryJustWatch(operationName, variables, query) {
     headers: {
       'Content-Type': 'application/json',
       'Accept': 'application/json',
-      'User-Agent': 'DezMaisAonde/2.3 (+https://dez-mais-aonde.vercel.app)',
+      'User-Agent': 'DezMaisAonde/2.4 (+https://dez-mais-aonde.vercel.app)',
     },
     body: JSON.stringify({ operationName, variables, query }),
   });
@@ -111,11 +109,12 @@ export default async function handler(req, res) {
         const title = node?.content?.title;
         if (!node?.id || !title) return null;
 
-        const flatrateOffer = (node.offers || []).find(
-          (o) =>
-            o?.monetizationType === 'FLATRATE' &&
-            packages.includes(o?.package?.shortName)
-        ) || (node.offers || []).find((o) => packages.includes(o?.package?.shortName));
+        const flatrateOffer =
+          (node.offers || []).find(
+            (o) =>
+              o?.monetizationType === 'FLATRATE' &&
+              packages.includes(o?.package?.shortName)
+          ) || (node.offers || []).find((o) => packages.includes(o?.package?.shortName));
 
         return {
           jwId: node.id,

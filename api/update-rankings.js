@@ -1,6 +1,4 @@
 // Cron diário às 06:00 (Horário de Brasília = 09:00 UTC)
-// Pré-aquece as 8 listas do JustWatch (BR) + ranking geral para sincronização diária.
-
 export default async function handler(req, res) {
   const now = new Date();
   const nowBrasilia = now.toLocaleString('pt-BR', {
