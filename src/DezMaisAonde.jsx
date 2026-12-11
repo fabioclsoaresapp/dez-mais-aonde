@@ -650,27 +650,35 @@ export default function DezMaisAonde() {
     };
   };
 
-  // Enriquece filmes em cartaz em Fortaleza (Ingresso.com ou Plano B TMDB now_playing BR)
+  // Enriquece filmes em cartaz em Fortaleza sem jamais descartar nenhum título por falta de match TMDB/OMDb
   const enrichedCinemaMovies = useMemo(() => {
     return (cinemasCache.movies || []).map((rawMovie, idx) => {
-      const matchKey = `MOVIE|${rawMovie.title.toLowerCase()}|${rawMovie.year || ''}`;
-      const tmdb = tmdbMatchCache[matchKey];
-      const resolvedTmdbId = rawMovie.tmdbId || tmdb?.tmdbId || null;
+      const normTitle = String(rawMovie.title || '').toLowerCase();
+      const matchKey = `MOVIE|${normTitle}|${rawMovie.year || ''}`;
+      let tmdb = tmdbMatchCache[matchKey];
+      if (!tmdb?.matched) {
+        const altEntry = Object.entries(tmdbMatchCache).find(
+          ([k, v]) => k.startsWith(`MOVIE|${normTitle}|`) && v?.matched
+        );
+        if (altEntry) tmdb = altEntry[1];
+      }
+
+      const resolvedTmdbId = rawMovie.tmdbId || (tmdb?.matched ? tmdb.tmdbId : null);
       const itemKey = resolvedTmdbId ? `movie-${resolvedTmdbId}` : `ing-${rawMovie.ingressoId}`;
       const posterFromTmdb = rawMovie.posterPath
         ? `${TMDB_IMG_W500}${rawMovie.posterPath}`
-        : tmdb?.posterUrl || null;
-      const genreIds = rawMovie.genreIds || tmdb?.genreIds || [];
-      const genreName = GENRE_MAP[genreIds[0]] || tmdb?.genre || 'Cinema';
-
-      // Classificação indicativa: usa a do Ingresso.com quando vier; senão a do TMDB (país BR); senão null
-      const ratingAge = rawMovie.ratingAge || tmdb?.brCertification || null;
+        : tmdb?.matched && tmdb?.posterUrl
+        ? tmdb.posterUrl
+        : null;
+      const genreIds = rawMovie.genreIds || (tmdb?.matched ? tmdb.genreIds : []) || [];
+      const genreName = GENRE_MAP[genreIds[0]] || (tmdb?.matched ? tmdb.genre : null) || 'Em cartaz';
+      const ratingAge = rawMovie.ratingAge || (tmdb?.matched ? tmdb.brCertification : null) || null;
 
       return {
         isInCinema: true,
         ingressoId: rawMovie.ingressoId,
         itemKey,
-        uniqueKey: `cinema-${rawMovie.ingressoId}`,
+        uniqueKey: `cinema-${rawMovie.ingressoId}-${idx}`,
         objectType: 'MOVIE',
         kind: 'filmes',
         title: rawMovie.title,
@@ -691,10 +699,10 @@ export default function DezMaisAonde() {
           '#09090B',
           null
         ),
-        tmdbRating: rawMovie.tmdbRating ?? tmdb?.tmdbRating ?? null,
+        tmdbRating: rawMovie.tmdbRating ?? (tmdb?.matched ? tmdb.tmdbRating : null),
         synopsis:
           rawMovie.synopsis ||
-          tmdb?.synopsis ||
+          (tmdb?.matched ? tmdb.synopsis : null) ||
           `Em cartaz nos cinemas de Fortaleza${rawMovie.year ? ` (${rawMovie.year})` : ''}.`,
         genre: genreName,
         genreIds,
@@ -1659,45 +1667,38 @@ export default function DezMaisAonde() {
               </div>
             )}
 
-            {/* 1. Destaque Nº 1 do Dia + Desafio do Mês */}
+            {/* Widget Nº 1 do Dia + Desafio do Mês */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {dailyNumberOne && (
                 <div
                   onClick={() => handleOpenDetail(dailyNumberOne)}
-                  className={`rounded-3xl p-4 border flex items-center justify-between gap-3 cursor-pointer transition hover:border-amber-400/60 ${cardClass}`}
+                  className={`rounded-2xl p-3.5 border flex items-center justify-between gap-3 cursor-pointer ${cardClass}`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <img
-                      src={dailyNumberOne.posterUrl || dailyNumberOne.fallbackPoster}
-                      alt={dailyNumberOne.title}
-                      className="w-11 h-16 rounded-xl object-cover shrink-0 bg-zinc-800"
-                    />
-                    <div className="min-w-0">
-                      <span className={`inline-block text-[10px] font-black uppercase px-2 py-0.5 rounded-md ${dailyNumberOne.platformBadgeBg}`}>
-                        Nº 1 Hoje • {dailyNumberOne.platformName}
-                      </span>
-                      <p className="font-extrabold text-sm truncate mt-1">{dailyNumberOne.title}</p>
-                      <p className={`text-[11px] ${mutedClass}`}>
-                        {dailyNumberOne.year || dailyNumberOne.genre}
-                        {dailyNumberOne.tmdbRating ? ` • ★ ${dailyNumberOne.tmdbRating.toFixed(1)}` : ''}
-                      </p>
-                    </div>
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-amber-500">
+                      Widget • Nº 1 Hoje ({dailyNumberOne.platformName})
+                    </span>
+                    <p className="font-extrabold text-sm truncate mt-0.5">{dailyNumberOne.title}</p>
+                    <p className={`text-xs ${mutedClass}`}>
+                      {dailyNumberOne.year || dailyNumberOne.genre}
+                      {dailyNumberOne.tmdbRating ? ` • TMDB ${dailyNumberOne.tmdbRating.toFixed(1)}` : ''}
+                    </p>
                   </div>
-                  <span className="text-xs font-extrabold text-amber-400 shrink-0">Ver →</span>
+                  <span className="text-xs font-bold text-amber-500 shrink-0">Abrir →</span>
                 </div>
               )}
 
-              <div className={`rounded-3xl p-4 border flex flex-col justify-between ${cardClass}`}>
+              <div className={`rounded-2xl p-3.5 border ${cardClass}`}>
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-extrabold text-emerald-400 flex items-center gap-1.5">
-                    <Trophy className="w-4 h-4" /> Desafio do Mês
+                  <span className="font-extrabold text-emerald-500 flex items-center gap-1">
+                    <Trophy className="w-3.5 h-3.5" /> Desafio do Mês
                   </span>
-                  <span className="font-extrabold">
+                  <span className="font-bold">
                     {stats.watchedCount}/{stats.goal} ({stats.pct}%)
                   </span>
                 </div>
-                <div className={`w-full h-2.5 rounded-full overflow-hidden my-2.5 ${isDark ? 'bg-zinc-800' : 'bg-slate-200'}`}>
-                  <div className="h-full bg-emerald-500 rounded-full transition-all" style={{ width: `${stats.pct}%` }} />
+                <div className="w-full h-2 rounded-full bg-zinc-800 overflow-hidden my-2">
+                  <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${stats.pct}%` }} />
                 </div>
                 <p className={`text-[11px] ${mutedClass}`}>
                   {stats.remaining === 0
@@ -1707,270 +1708,246 @@ export default function DezMaisAonde() {
               </div>
             </div>
 
-            {/* 2. Central de Descoberta: Plataformas, Tipo, Busca e Atalhos Rápidos */}
-            <div className={`rounded-3xl p-4 border space-y-3.5 ${cardClass}`}>
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    onClick={() => setState((prev) => ({ ...prev, onlyMyPlatforms: !prev.onlyMyPlatforms }))}
-                    className="px-3 py-1.5 rounded-xl bg-amber-400 text-zinc-950 font-extrabold text-[11px]"
-                  >
-                    {state.onlyMyPlatforms ? `Minhas assinaturas (${state.myPlatforms.length})` : 'Todas as 4'}
-                  </button>
-                  <button
-                    onClick={() => setTrendScope((s) => (s === 'brasil' ? 'mundo' : 'brasil'))}
-                    className={`px-3 py-1.5 rounded-xl border font-bold text-[11px] inline-flex items-center gap-1 ${
-                      isDark ? 'bg-zinc-800/90 border-zinc-700 text-zinc-200' : 'bg-slate-100 border-slate-300 text-slate-800'
-                    }`}
-                  >
-                    {trendScope === 'brasil' ? (
-                      <MapPin className="w-3.5 h-3.5 text-emerald-400" />
-                    ) : (
-                      <Globe className="w-3.5 h-3.5 text-sky-400" />
-                    )}
-                    <span>{trendScope === 'brasil' ? 'Em alta no Brasil' : 'Em alta no mundo'}</span>
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <button
-                    onClick={() => setOnlyReleasesWeek((v) => !v)}
-                    className={`px-3 py-1.5 rounded-xl border font-bold text-[11px] transition ${
-                      onlyReleasesWeek ? 'bg-emerald-500 text-zinc-950 border-emerald-500' : ''
-                    }`}
-                  >
-                    Estreias / Recentes
-                  </button>
-                  <button
-                    onClick={() => setOnlyLeavingSoon((v) => !v)}
-                    className={`px-3 py-1.5 rounded-xl border font-bold text-[11px] transition ${
-                      onlyLeavingSoon ? 'bg-rose-500 text-white border-rose-500' : ''
-                    }`}
-                  >
-                    Saindo em breve
-                  </button>
-                </div>
-              </div>
-
-              {/* Seletor de Plataforma */}
-              <div className="flex flex-wrap gap-1.5">
+            {/* Controles */}
+            <div className={`rounded-2xl p-2.5 border flex flex-wrap items-center justify-between gap-2 text-xs ${cardClass}`}>
+              <div className="flex items-center gap-1.5">
                 <button
-                  onClick={() => setSelectedPlatform('todas')}
-                  className={`px-3.5 py-2 rounded-2xl text-xs font-extrabold border transition ${
-                    selectedPlatform === 'todas'
-                      ? 'bg-amber-400 text-zinc-950 border-amber-400'
-                      : isDark
-                      ? 'bg-zinc-950/60 border-zinc-800 text-zinc-300 hover:border-zinc-700'
-                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
+                  onClick={() => setState((prev) => ({ ...prev, onlyMyPlatforms: !prev.onlyMyPlatforms }))}
+                  className="px-2.5 py-1.5 rounded-xl bg-amber-400 text-zinc-950 font-extrabold"
+                >
+                  {state.onlyMyPlatforms ? `Minhas (${state.myPlatforms.length})` : 'Todas as 4'}
+                </button>
+                <button
+                  onClick={() => setTrendScope((s) => (s === 'brasil' ? 'mundo' : 'brasil'))}
+                  className={`px-2.5 py-1.5 rounded-xl border font-bold inline-flex items-center gap-1 ${
+                    isDark ? 'bg-zinc-800 border-zinc-700 text-zinc-200' : 'bg-slate-100 border-slate-300 text-slate-800'
                   }`}
                 >
-                  Todas (Top 10 Geral)
-                </button>
-                {PLATFORMS.map((plat) => {
-                  const active = selectedPlatform === plat.id;
-                  return (
-                    <button
-                      key={plat.id}
-                      onClick={() => setSelectedPlatform(plat.id)}
-                      className={`px-3.5 py-2 rounded-2xl text-xs font-extrabold border transition ${
-                        active
-                          ? 'bg-amber-400 text-zinc-950 border-amber-400'
-                          : isDark
-                          ? 'bg-zinc-950/60 border-zinc-800 text-zinc-300 hover:border-zinc-700'
-                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
-                      }`}
-                    >
-                      {plat.name}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Filmes vs Séries + Campo de Busca */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div className={`grid grid-cols-2 p-1 rounded-2xl border text-xs font-extrabold ${isDark ? 'bg-zinc-950/70 border-zinc-800' : 'bg-slate-100 border-slate-200'}`}>
-                  <button
-                    onClick={() => setMediaType('filmes')}
-                    className={`py-2 rounded-xl flex items-center justify-center gap-1.5 transition ${
-                      mediaType === 'filmes' ? 'bg-amber-400 text-zinc-950' : mutedClass
-                    }`}
-                  >
-                    <Film className="w-4 h-4" /> Top 10 Filmes
-                  </button>
-                  <button
-                    onClick={() => setMediaType('series')}
-                    className={`py-2 rounded-xl flex items-center justify-center gap-1.5 transition ${
-                      mediaType === 'series' ? 'bg-amber-400 text-zinc-950' : mutedClass
-                    }`}
-                  >
-                    <Tv className="w-4 h-4" /> Top 10 Séries
-                  </button>
-                </div>
-
-                <div className="relative">
-                  <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Buscar no streaming e nos cinemas de Fortaleza..."
-                    className={`w-full border rounded-2xl pl-9 pr-3 py-2.5 text-xs focus:outline-hidden focus:border-amber-400 ${
-                      isDark ? 'bg-zinc-950/70 border-zinc-800 text-white' : 'bg-slate-50 border-slate-200 text-slate-900'
-                    }`}
-                  />
-                </div>
-              </div>
-
-              {/* Faixa de Público */}
-              <div className="flex flex-wrap items-center gap-1.5 text-xs pt-0.5">
-                {[
-                  { id: 'todos', label: 'Todos os públicos', icon: Flame },
-                  { id: 'casal', label: 'Em casal', icon: Heart },
-                  { id: 'familia', label: 'Com a família', icon: Users },
-                  { id: 'criancas', label: 'Com as crianças', icon: Baby },
-                ].map((aud) => {
-                  const Icon = aud.icon;
-                  const active = audienceFilter === aud.id;
-                  return (
-                    <button
-                      key={aud.id}
-                      onClick={() => setAudienceFilter(aud.id)}
-                      className={`px-3 py-1.5 rounded-full font-bold text-[11px] flex items-center gap-1.5 border transition ${
-                        active
-                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-400'
-                          : isDark
-                          ? 'bg-zinc-950/50 border-zinc-800 text-zinc-400'
-                          : 'bg-slate-50 border-slate-200 text-slate-600'
-                      }`}
-                    >
-                      <Icon className="w-3.5 h-3.5" />
-                      <span>{aud.label}</span>
-                    </button>
-                  );
-                })}
-
-                {audienceFilter === 'criancas' && (
-                  <select
-                    value={childAgeFilter}
-                    onChange={(e) => setChildAgeFilter(e.target.value)}
-                    className={`px-2.5 py-1.5 rounded-full text-[11px] font-bold border ${cardClass}`}
-                  >
-                    <option value="todas">Todas idades</option>
-                    <option value="3-6">3–6 anos</option>
-                    <option value="7-10">7–10 anos</option>
-                    <option value="11+">11+ anos</option>
-                  </select>
-                )}
-              </div>
-
-              {/* Divisória sutil + Gêneros, Selects e Listas Prontas */}
-              <div className={`pt-3 border-t space-y-2.5 text-xs ${isDark ? 'border-zinc-800/80' : 'border-slate-200/80'}`}>
-                <div className="flex flex-wrap gap-1.5">
-                  {['Todos', 'Ação', 'Comédia', 'Drama', 'Suspense', 'Terror', 'Animação', 'Romance', 'Documentário'].map(
-                    (g) => (
-                      <button
-                        key={g}
-                        onClick={() => setGenreFilter(g)}
-                        className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition ${
-                          genreFilter === g
-                            ? 'bg-amber-400 text-zinc-950'
-                            : isDark
-                            ? 'bg-zinc-800/80 text-zinc-300 hover:bg-zinc-800'
-                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                        }`}
-                      >
-                        {g}
-                      </button>
-                    )
+                  {trendScope === 'brasil' ? (
+                    <MapPin className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Globe className="w-3.5 h-3.5 text-sky-400" />
                   )}
-                </div>
+                  <span>{trendScope === 'brasil' ? 'Em alta no Brasil' : 'Em alta no mundo'}</span>
+                </button>
+              </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  <select
-                    value={minRating}
-                    onChange={(e) => setMinRating(Number(e.target.value))}
-                    className={`px-3 py-2 rounded-xl border text-[11px] font-semibold ${
-                      isDark ? 'bg-zinc-950/70 border-zinc-800 text-zinc-200' : 'bg-slate-50 border-slate-200 text-slate-800'
-                    }`}
-                  >
-                    <option value={0}>Nota: Qualquer</option>
-                    <option value={6.5}>Nota ★ 6.5+</option>
-                    <option value={7.0}>Nota ★ 7.0+</option>
-                    <option value={7.5}>Nota ★ 7.5+</option>
-                    <option value={8.0}>Nota ★ 8.0+</option>
-                  </select>
-
-                  <select
-                    value={durationFilter}
-                    onChange={(e) => setDurationFilter(e.target.value)}
-                    className={`px-3 py-2 rounded-xl border text-[11px] font-semibold ${
-                      isDark ? 'bg-zinc-950/70 border-zinc-800 text-zinc-200' : 'bg-slate-50 border-slate-200 text-slate-800'
-                    }`}
-                  >
-                    <option value="todas">Duração: Todas</option>
-                    <option value="ate_1h30">Até 1h30</option>
-                    <option value="maratona">Maratona (Séries)</option>
-                  </select>
-
-                  <select
-                    value={ageRatingFilter}
-                    onChange={(e) => setAgeRatingFilter(e.target.value)}
-                    className={`px-3 py-2 rounded-xl border text-[11px] font-semibold ${
-                      isDark ? 'bg-zinc-950/70 border-zinc-800 text-zinc-200' : 'bg-slate-50 border-slate-200 text-slate-800'
-                    }`}
-                  >
-                    <option value="todas">Classificação: Todas</option>
-                    <option value="Livre">Livre</option>
-                    <option value="12">12 anos</option>
-                    <option value="14">14 anos</option>
-                    <option value="16">16 anos</option>
-                  </select>
-
-                  <select
-                    value={audioFilter}
-                    onChange={(e) => setAudioFilter(e.target.value)}
-                    className={`px-3 py-2 rounded-xl border text-[11px] font-semibold ${
-                      isDark ? 'bg-zinc-950/70 border-zinc-800 text-zinc-200' : 'bg-slate-50 border-slate-200 text-slate-800'
-                    }`}
-                  >
-                    <option value="todos">Áudio: Todos</option>
-                    <option value="dublado">Dublado</option>
-                    <option value="legendado">Legendado</option>
-                  </select>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                  <span className={`text-[11px] font-bold mr-1 ${mutedClass}`}>Listas prontas:</span>
-                  {[
-                    { id: 'nenhuma', label: 'Padrão' },
-                    { id: 'para chorar', label: 'Para chorar' },
-                    { id: 'maratona de fim de semana', label: 'Maratona de fim de semana' },
-                    { id: 'baseado em fatos reais', label: 'Baseado em fatos reais' },
-                  ].map((th) => (
-                    <button
-                      key={th.id}
-                      onClick={() => setThemeListFilter(th.id)}
-                      className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition ${
-                        themeListFilter === th.id
-                          ? 'bg-emerald-500 text-zinc-950 border-emerald-500'
-                          : isDark
-                          ? 'border-zinc-800 text-zinc-300 hover:border-zinc-700'
-                          : 'border-slate-200 text-slate-700 hover:bg-slate-100'
-                      }`}
-                    >
-                      {th.label}
-                    </button>
-                  ))}
-                </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => setOnlyReleasesWeek((v) => !v)}
+                  className={`px-2.5 py-1.5 rounded-xl border font-bold ${
+                    onlyReleasesWeek ? 'bg-emerald-500 text-zinc-950 border-emerald-500' : ''
+                  }`}
+                >
+                  Estreias / Recentes
+                </button>
+                <button
+                  onClick={() => setOnlyLeavingSoon((v) => !v)}
+                  className={`px-2.5 py-1.5 rounded-xl border font-bold ${
+                    onlyLeavingSoon ? 'bg-rose-500 text-white border-rose-500' : ''
+                  }`}
+                >
+                  Saindo em breve
+                </button>
               </div>
             </div>
 
-            {/* 3. Barra de contexto da lista ativa */}
-            <div className={`rounded-2xl px-4 py-2.5 border text-xs font-bold flex items-center justify-between gap-2 ${cardClass}`}>
+            {/* Abas: Todas + 4 Plataformas */}
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              <button
+                onClick={() => setSelectedPlatform('todas')}
+                className={`px-4 py-2.5 rounded-2xl text-xs font-extrabold whitespace-nowrap border transition ${
+                  selectedPlatform === 'todas'
+                    ? 'bg-amber-400 text-zinc-950 border-amber-400'
+                    : `${cardClass} hover:border-amber-400/50`
+                }`}
+              >
+                Todas (Top 10 Geral)
+              </button>
+              {PLATFORMS.map((plat) => {
+                const active = selectedPlatform === plat.id;
+                return (
+                  <button
+                    key={plat.id}
+                    onClick={() => setSelectedPlatform(plat.id)}
+                    className={`px-4 py-2.5 rounded-2xl text-xs font-extrabold whitespace-nowrap border transition ${
+                      active
+                        ? 'bg-amber-400 text-zinc-950 border-amber-400'
+                        : `${cardClass} hover:border-amber-400/50`
+                    }`}
+                  >
+                    {plat.name}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Filmes vs Séries + Busca */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className={`grid grid-cols-2 p-1 rounded-2xl border text-xs font-extrabold ${cardClass}`}>
+                <button
+                  onClick={() => setMediaType('filmes')}
+                  className={`py-2 rounded-xl flex items-center justify-center gap-1.5 ${
+                    mediaType === 'filmes' ? 'bg-amber-400 text-zinc-950' : mutedClass
+                  }`}
+                >
+                  <Film className="w-4 h-4" /> Top 10 Filmes
+                </button>
+                <button
+                  onClick={() => setMediaType('series')}
+                  className={`py-2 rounded-xl flex items-center justify-center gap-1.5 ${
+                    mediaType === 'series' ? 'bg-amber-400 text-zinc-950' : mutedClass
+                  }`}
+                >
+                  <Tv className="w-4 h-4" /> Top 10 Séries
+                </button>
+              </div>
+
+              <div className="relative">
+                <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Buscar no streaming e nos cinemas de Fortaleza..."
+                  className={`w-full border rounded-2xl pl-9 pr-3 py-2.5 text-xs focus:outline-hidden focus:border-amber-400 ${cardClass}`}
+                />
+              </div>
+            </div>
+
+            {/* Rótulo honesto da fonte da lista atual */}
+            <div className={`rounded-2xl px-3.5 py-2 border text-xs font-bold flex items-center justify-between gap-2 ${cardClass}`}>
               <span>{honestListHeader}</span>
-              <span className="px-2.5 py-0.5 rounded-full bg-amber-400/15 text-amber-400 text-[11px] font-extrabold shrink-0">
+              <span className="text-[11px] text-amber-400 shrink-0">
                 {displayedList.length} {displayedList.length === 1 ? 'título' : 'títulos'}
               </span>
+            </div>
+
+            {/* Filtros para assistir junto */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
+              {[
+                { id: 'todos', label: 'Todos os públicos', icon: Flame },
+                { id: 'casal', label: 'Em casal', icon: Heart },
+                { id: 'familia', label: 'Com a família', icon: Users },
+                { id: 'criancas', label: 'Com as crianças', icon: Baby },
+              ].map((aud) => {
+                const Icon = aud.icon;
+                const active = audienceFilter === aud.id;
+                return (
+                  <button
+                    key={aud.id}
+                    onClick={() => setAudienceFilter(aud.id)}
+                    className={`px-3 py-1.5 rounded-full font-bold whitespace-nowrap flex items-center gap-1.5 border ${
+                      active ? 'bg-emerald-500/20 border-emerald-400 text-emerald-400' : cardClass
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{aud.label}</span>
+                  </button>
+                );
+              })}
+
+              {audienceFilter === 'criancas' && (
+                <select
+                  value={childAgeFilter}
+                  onChange={(e) => setChildAgeFilter(e.target.value)}
+                  className={`px-2.5 py-1.5 rounded-full text-xs font-bold border ${cardClass}`}
+                >
+                  <option value="todas">Todas idades</option>
+                  <option value="3-6">3–6 anos</option>
+                  <option value="7-10">7–10 anos</option>
+                  <option value="11+">11+ anos</option>
+                </select>
+              )}
+            </div>
+
+            {/* Filtros avançados */}
+            <div className={`rounded-2xl p-3 border space-y-2.5 text-xs ${cardClass}`}>
+              <div className="flex flex-wrap gap-1.5">
+                {['Todos', 'Ação', 'Comédia', 'Drama', 'Suspense', 'Terror', 'Animação', 'Romance', 'Documentário'].map(
+                  (g) => (
+                    <button
+                      key={g}
+                      onClick={() => setGenreFilter(g)}
+                      className={`px-2.5 py-1 rounded-lg font-bold ${
+                        genreFilter === g
+                          ? 'bg-amber-400 text-zinc-950'
+                          : isDark
+                          ? 'bg-zinc-800 text-zinc-300'
+                          : 'bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      {g}
+                    </button>
+                  )
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <select
+                  value={minRating}
+                  onChange={(e) => setMinRating(Number(e.target.value))}
+                  className={`px-2.5 py-1.5 rounded-xl border font-semibold ${cardClass}`}
+                >
+                  <option value={0}>Nota: Qualquer</option>
+                  <option value={6.5}>Nota ★ 6.5+</option>
+                  <option value={7.0}>Nota ★ 7.0+</option>
+                  <option value={7.5}>Nota ★ 7.5+</option>
+                  <option value={8.0}>Nota ★ 8.0+</option>
+                </select>
+
+                <select
+                  value={durationFilter}
+                  onChange={(e) => setDurationFilter(e.target.value)}
+                  className={`px-2.5 py-1.5 rounded-xl border font-semibold ${cardClass}`}
+                >
+                  <option value="todas">Duração: Todas</option>
+                  <option value="ate_1h30">Até 1h30</option>
+                  <option value="maratona">Maratona (Séries)</option>
+                </select>
+
+                <select
+                  value={ageRatingFilter}
+                  onChange={(e) => setAgeRatingFilter(e.target.value)}
+                  className={`px-2.5 py-1.5 rounded-xl border font-semibold ${cardClass}`}
+                >
+                  <option value="todas">Classificação: Todas</option>
+                  <option value="Livre">Livre</option>
+                  <option value="12">12 anos</option>
+                  <option value="14">14 anos</option>
+                  <option value="16">16 anos</option>
+                </select>
+
+                <select
+                  value={audioFilter}
+                  onChange={(e) => setAudioFilter(e.target.value)}
+                  className={`px-2.5 py-1.5 rounded-xl border font-semibold ${cardClass}`}
+                >
+                  <option value="todos">Áudio: Todos</option>
+                  <option value="dublado">Dublado</option>
+                  <option value="legendado">Legendado</option>
+                </select>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <span className={`text-[11px] font-bold mr-1 ${mutedClass}`}>Listas prontas:</span>
+                {[
+                  { id: 'nenhuma', label: 'Padrão' },
+                  { id: 'para chorar', label: 'Para chorar' },
+                  { id: 'maratona de fim de semana', label: 'Maratona de fim de semana' },
+                  { id: 'baseado em fatos reais', label: 'Baseado em fatos reais' },
+                ].map((th) => (
+                  <button
+                    key={th.id}
+                    onClick={() => setThemeListFilter(th.id)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                      themeListFilter === th.id ? 'bg-emerald-500 text-zinc-950 border-emerald-500' : ''
+                    }`}
+                  >
+                    {th.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {activeFilterChips.length > 0 && (
@@ -2305,14 +2282,19 @@ export default function DezMaisAonde() {
                 </p>
               )}
 
-              {/* Aviso do Plano B quando a API do Ingresso.com não responder */}
+              {/* Aviso honesto caso o Ingresso.com esteja em contingência ou não devolva algum filme */}
               {cinemasCache.mode === 'plan_b' && (
                 <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-400/40 text-amber-300 text-xs flex items-center gap-2">
                   <AlertTriangle className="w-4 h-4 shrink-0" />
                   <span>
-                    <strong>Horários ao vivo indisponíveis no momento — confira no Ingresso.com.</strong>
+                    <strong>Aviso:</strong> a fonte Ingresso.com não devolveu a grade completa agora; horários ao vivo indisponíveis no momento — confira no Ingresso.com.
                   </span>
                 </div>
+              )}
+              {cinemasCache.mode === 'live' && (
+                <p className={`text-[11px] ${mutedClass}`}>
+                  Se algum título ou sessão não constar no retorno do Ingresso.com, confira diretamente no botão "Comprar ingresso" do cinema.
+                </p>
               )}
             </div>
 
@@ -2586,30 +2568,26 @@ export default function DezMaisAonde() {
             )}
 
 
-            {/* Comparação lado a lado: Em cartaz em Fortaleza vs no mundo */}
-            {enrichedCinemaMovies.length > 0 && (cinemasCache.worldMovies || []).length > 0 && (
+            {/* Em alta no Brasil vs no mundo (Filmes — fonte: JustWatch), reaproveitando os dados já carregados */}
+            {(jwCache.lists?.['all-filmes'] || []).length > 0 && (jwCache.lists?.['world-filmes'] || []).length > 0 && (
               <section className={`rounded-3xl p-4 border space-y-3 text-xs ${cardClass}`}>
                 <h2 className="font-extrabold text-sm">
-                  Em cartaz em Fortaleza vs no mundo ({cinemasCache.mode === 'live' ? 'Ingresso.com & TMDB' : 'fonte: TMDB'})
+                  Em alta no Brasil vs no mundo (Filmes — fonte: JustWatch)
                 </h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className={`p-3 rounded-2xl border ${isDark ? 'bg-zinc-950/60 border-zinc-800' : 'bg-slate-50 border-slate-200'}`}>
-                    <p className="font-extrabold text-emerald-400 mb-1.5">🇧🇷 Top 5 em cartaz hoje (Fortaleza)</p>
-                    {enrichedCinemaMovies.slice(0, 5).map((it, i) => (
-                      <p
-                        key={`fort-${it.uniqueKey}`}
-                        onClick={() => handleOpenDetail(it)}
-                        className={`py-0.5 cursor-pointer hover:text-amber-400 ${mutedClass}`}
-                      >
-                        <strong>#{i + 1}</strong> {it.title} {it.year ? `(${it.year})` : ''}
+                    <p className="font-extrabold text-emerald-400 mb-1.5">🇧🇷 Top 5 Brasil hoje</p>
+                    {(jwCache.lists?.['all-filmes'] || []).slice(0, 5).map((it, i) => (
+                      <p key={`cin-jw-br-${it.jwId}`} className={`py-0.5 ${mutedClass}`}>
+                        <strong>#{i + 1}</strong> {it.title} {it.originalReleaseYear ? `(${it.originalReleaseYear})` : ''}
                       </p>
                     ))}
                   </div>
                   <div className={`p-3 rounded-2xl border ${isDark ? 'bg-zinc-950/60 border-zinc-800' : 'bg-slate-50 border-slate-200'}`}>
-                    <p className="font-extrabold text-sky-400 mb-1.5">🌎 Top 5 nos cinemas (Mundo hoje)</p>
-                    {(cinemasCache.worldMovies || []).slice(0, 5).map((it, i) => (
-                      <p key={`cin-wd-${it.id}`} className={`py-0.5 ${mutedClass}`}>
-                        <strong>#{i + 1}</strong> {it.title} {it.year ? `(${it.year})` : ''}
+                    <p className="font-extrabold text-sky-400 mb-1.5">🌎 Top 5 Mundo hoje</p>
+                    {(jwCache.lists?.['world-filmes'] || []).slice(0, 5).map((it, i) => (
+                      <p key={`cin-jw-wd-${it.jwId}`} className={`py-0.5 ${mutedClass}`}>
+                        <strong>#{i + 1}</strong> {it.title} {it.originalReleaseYear ? `(${it.originalReleaseYear})` : ''}
                       </p>
                     ))}
                   </div>

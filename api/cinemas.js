@@ -1,11 +1,9 @@
 // Serverless endpoint /api/cinemas — Nos Cinemas — Fortaleza
-// Consulta a API de conteúdo pública do Ingresso.com (v0) no servidor (sem CORS no navegador),
-// mapeando exclusivamente para os 10 cinemas verificados de Fortaleza (8 comerciais + 2 de arte).
-// Arquitetura preparada para futura troca para The Boxoffice Company sem reescrever o frontend.
+// Busca TODOS os filmes e TODAS as sessões de cada um dos 10 cinemas verificados de Fortaleza,
+// verificando paginação, consultando rede por rede (partnership) e sem cortar ou descartar títulos.
 
 const INGRESSO_BASE = 'https://api-content.ingresso.com/v0';
 
-// Lista verificada em 11/12/2026 — 8 complexos comerciais + 2 salas de arte (nenhuma rede fora desta lista)
 const FORTALEZA_CINEMAS = [
   {
     id: 'uci-iguatemi',
@@ -13,7 +11,6 @@ const FORTALEZA_CINEMAS = [
     venue: 'Iguatemi Bosque, Edson Queiroz',
     features: ['IMAX', 'VIP'],
     category: 'comercial',
-    partnerships: ['uci'],
     matchTokens: ['iguatemi', 'uci kinoplex iguatemi'],
     ingressoUrl: 'https://www.ingresso.com/fortaleza/home/cinemas?q=UCI%20Kinoplex%20Iguatemi%20Fortaleza',
   },
@@ -23,7 +20,6 @@ const FORTALEZA_CINEMAS = [
     venue: 'Shopping Parangaba, Parangaba',
     features: [],
     category: 'comercial',
-    partnerships: ['uci'],
     matchTokens: ['parangaba', 'uci parangaba'],
     ingressoUrl: 'https://www.ingresso.com/fortaleza/home/cinemas?q=UCI%20Parangaba',
   },
@@ -33,7 +29,6 @@ const FORTALEZA_CINEMAS = [
     venue: 'RioMar Fortaleza, Papicu',
     features: ['4DX', 'VIP'],
     category: 'comercial',
-    partnerships: ['cinepolis'],
     matchTokens: ['riomar fortaleza', 'papicu'],
     ingressoUrl: 'https://www.ingresso.com/fortaleza/home/cinemas?q=Cinepolis%20RioMar%20Fortaleza',
   },
@@ -43,7 +38,6 @@ const FORTALEZA_CINEMAS = [
     venue: 'RioMar Kennedy, Presidente Kennedy',
     features: [],
     category: 'comercial',
-    partnerships: ['cinepolis'],
     matchTokens: ['kennedy', 'riomar kennedy'],
     ingressoUrl: 'https://www.ingresso.com/fortaleza/home/cinemas?q=Cinepolis%20RioMar%20Kennedy',
   },
@@ -53,7 +47,6 @@ const FORTALEZA_CINEMAS = [
     venue: 'North Shopping Jóquei, Jóquei Clube',
     features: [],
     category: 'comercial',
-    partnerships: ['cinepolis'],
     matchTokens: ['joquei', 'jóquei'],
     ingressoUrl: 'https://www.ingresso.com/fortaleza/home/cinemas?q=Cinepolis%20Joquei%20Fortaleza',
   },
@@ -63,7 +56,6 @@ const FORTALEZA_CINEMAS = [
     venue: 'Grand Shopping Messejana, Messejana',
     features: [],
     category: 'comercial',
-    partnerships: ['centerplex'],
     matchTokens: ['messejana'],
     ingressoUrl: 'https://www.ingresso.com/fortaleza/home/cinemas?q=Centerplex%20Messejana',
   },
@@ -73,7 +65,6 @@ const FORTALEZA_CINEMAS = [
     venue: 'Via Sul Shopping, Sapiranga-Coité',
     features: [],
     category: 'comercial',
-    partnerships: ['centerplex'],
     matchTokens: ['via sul', 'viasul'],
     ingressoUrl: 'https://www.ingresso.com/fortaleza/home/cinemas?q=Centerplex%20Via%20Sul',
   },
@@ -83,7 +74,6 @@ const FORTALEZA_CINEMAS = [
     venue: 'Shopping Benfica, Benfica',
     features: [],
     category: 'comercial',
-    partnerships: ['ingresso', 'benfica'],
     matchTokens: ['benfica'],
     ingressoUrl: 'https://www.ingresso.com/fortaleza/home/cinemas?q=Cinemas%20Benfica',
   },
@@ -93,7 +83,6 @@ const FORTALEZA_CINEMAS = [
     venue: 'Centro Dragão do Mar, Praia de Iracema',
     features: ['Arte'],
     category: 'arte',
-    partnerships: ['ingresso', 'dragao'],
     matchTokens: ['dragao', 'dragão'],
     ingressoUrl: 'https://www.ingresso.com/cinema/cinema-do-dragao',
   },
@@ -103,7 +92,6 @@ const FORTALEZA_CINEMAS = [
     venue: 'Centro',
     features: ['Arte'],
     category: 'arte',
-    partnerships: [],
     matchTokens: ['sao luiz', 'são luiz'],
     ingressoUrl: 'https://www.ingresso.com/fortaleza/home/cinemas?q=Cineteatro%20Sao%20Luiz',
   },
@@ -115,14 +103,36 @@ async function fetchJsonSafe(url) {
   const res = await fetch(url, {
     headers: {
       'Accept': 'application/json',
-      'User-Agent': 'Mozilla/5.0 (compatible; DezMaisAonde/2.4)',
+      'User-Agent': 'Mozilla/5.0 (compatible; DezMaisAonde/2.5)',
     },
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
 
-// Descobre o cityId oficial de Fortaleza em /v0/states/CE sem chutar número
+function extractArrayPayload(payload) {
+  if (Array.isArray(payload)) return payload;
+  if (Array.isArray(payload?.items)) return payload.items;
+  if (Array.isArray(payload?.data)) return payload.data;
+  if (Array.isArray(payload?.events)) return payload.events;
+  return [];
+}
+
+// Busca páginas adicionais quando a resposta vier paginada
+async function fetchAllPaginated(baseUrlWithQueryOrNoQuery) {
+  const sep = baseUrlWithQueryOrNoQuery.includes('?') ? '&' : '?';
+  const collected = [];
+  for (let page = 1; page <= 5; page++) {
+    const data = await fetchJsonSafe(`${baseUrlWithQueryOrNoQuery}${sep}page=${page}&limit=100`).catch(() => null);
+    if (!data) break;
+    const items = extractArrayPayload(data);
+    if (items.length === 0) break;
+    collected.push(...items);
+    if (items.length < 20) break;
+  }
+  return collected;
+}
+
 async function resolveFortalezaCityId() {
   if (cachedFortalezaCityId) return cachedFortalezaCityId;
   const stateData = await fetchJsonSafe(`${INGRESSO_BASE}/states/CE`);
@@ -146,7 +156,7 @@ function mapTheaterToVerifiedCinema(rawName) {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
-  if (norm.includes('cinemark')) return null; // Regra explícita: não há Cinemark em Fortaleza
+  if (norm.includes('cinemark')) return null;
   return (
     FORTALEZA_CINEMAS.find((c) =>
       c.matchTokens.some((tok) =>
@@ -164,6 +174,90 @@ function getBrasiliaDateStrings() {
   return { today: todayFmt, tomorrow: tomorrowFmt };
 }
 
+function collectSessionsFromPayload(payload, dateStr, fallbackTitle, byCinemaMap, movieMetaMap, ev) {
+  const daysArr = Array.isArray(payload) ? payload : [payload];
+  for (const dayBlock of daysArr) {
+    const theaters = dayBlock?.theaters || [];
+    for (const th of theaters) {
+      const verified = mapTheaterToVerifiedCinema(th?.name);
+      if (!verified) continue;
+
+      const rooms = th?.rooms || [];
+      for (const room of rooms) {
+        const roomName = room?.name || '';
+        const sessions = room?.sessions || [];
+        for (const s of sessions) {
+          const timeStr = s?.time || (s?.date?.hour ? String(s.date.hour) : '');
+          if (!timeStr) continue;
+
+          const movieTitle = String(s?.event?.title || ev?.title || fallbackTitle || '').trim();
+          if (!movieTitle) continue;
+
+          const movieKey = movieTitle.toLowerCase();
+          if (!movieMetaMap.has(movieKey)) {
+            movieMetaMap.set(movieKey, {
+              ingressoId: String(s?.event?.id || ev?.id || movieKey),
+              title: movieTitle,
+              originalTitle: s?.event?.originalTitle || ev?.originalTitle || movieTitle,
+              year: (s?.event?.premiereDate?.year || ev?.premiereDate?.year)
+                ? Number(s?.event?.premiereDate?.year || ev?.premiereDate?.year)
+                : null,
+              ratingAge: (s?.event?.contentRating || ev?.contentRating)
+                ? String(s?.event?.contentRating || ev?.contentRating)
+                : null,
+              durationMin: (s?.event?.duration || ev?.duration)
+                ? Number(s?.event?.duration || ev?.duration)
+                : null,
+              ingressoUrl:
+                s?.siteURL ||
+                ev?.siteURL ||
+                `https://www.ingresso.com/fortaleza/home/filmes?q=${encodeURIComponent(movieTitle)}`,
+              byCinema: new Map(),
+            });
+          }
+
+          const movieObj = movieMetaMap.get(movieKey);
+          if (!movieObj.byCinema.has(verified.id)) {
+            movieObj.byCinema.set(verified.id, {
+              cinemaId: verified.id,
+              name: verified.name,
+              venue: verified.venue,
+              sessions: [],
+            });
+          }
+
+          const typesArr = Array.isArray(s?.types)
+            ? s.types.map((t) => t?.alias || t?.name || t).filter(Boolean)
+            : [];
+          const formatStr = typesArr.join(' • ');
+          const checkoutUrl =
+            s?.siteURL ||
+            ev?.siteURL ||
+            `https://www.ingresso.com/fortaleza/home/filmes?q=${encodeURIComponent(movieTitle)}`;
+
+          const cEntry = movieObj.byCinema.get(verified.id);
+          const dedupKey = `${dateStr}-${timeStr}-${roomName}-${formatStr}`;
+          if (!cEntry.sessions.some((x) => x._k === dedupKey)) {
+            cEntry.sessions.push({
+              _k: dedupKey,
+              date: dateStr,
+              isTomorrow: dateStr !== getBrasiliaDateStrings().today,
+              time: timeStr.slice(0, 5),
+              room: roomName,
+              format: formatStr,
+              buyUrl: checkoutUrl,
+            });
+          }
+
+          if (!byCinemaMap.has(verified.id)) {
+            byCinemaMap.set(verified.id, verified.id);
+          }
+        }
+      }
+    }
+  }
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
@@ -177,126 +271,85 @@ export default async function handler(req, res) {
       throw new Error('ID de Fortaleza não encontrado em /v0/states/CE');
     }
 
-    // Busca filmes em cartaz / destaques da cidade
+    // Busca todos os eventos / filmes em cartaz na cidade (com paginação)
     let events = [];
     try {
-      const nowPlaying = await fetchJsonSafe(`${INGRESSO_BASE}/events/now-playing/city/${cityId}`);
-      events = Array.isArray(nowPlaying) ? nowPlaying : nowPlaying?.items || [];
-    } catch {
-      const cityEvents = await fetchJsonSafe(`${INGRESSO_BASE}/events/city/${cityId}`);
-      events = Array.isArray(cityEvents) ? cityEvents : cityEvents?.items || [];
+      events = await fetchAllPaginated(`${INGRESSO_BASE}/events/now-playing/city/${cityId}`);
+    } catch {}
+    if (events.length === 0) {
+      events = await fetchAllPaginated(`${INGRESSO_BASE}/events/city/${cityId}`);
     }
 
-    if (!Array.isArray(events) || events.length === 0) {
-      throw new Error('Lista de eventos vazia no Ingresso.com');
+    const partnerships = ['uci', 'cinepolis', 'centerplex', 'ingresso', 'kinoplex'];
+    const movieMetaMap = new Map();
+    const byCinemaMap = new Map();
+
+    // Registra todos os eventos encontrados
+    for (const ev of events) {
+      const title = String(ev?.title || ev?.originalTitle || '').trim();
+      if (!title) continue;
+      const k = title.toLowerCase();
+      if (!movieMetaMap.has(k)) {
+        movieMetaMap.set(k, {
+          ingressoId: String(ev?.id || k),
+          title,
+          originalTitle: ev?.originalTitle || title,
+          year: ev?.premiereDate?.year ? Number(ev.premiereDate.year) : null,
+          ratingAge: ev?.contentRating ? String(ev.contentRating) : null,
+          durationMin: ev?.duration ? Number(ev.duration) : null,
+          ingressoUrl:
+            ev?.siteURL ||
+            `https://www.ingresso.com/fortaleza/home/filmes?q=${encodeURIComponent(title)}`,
+          byCinema: new Map(),
+        });
+      }
     }
 
-    const partnerships = ['uci', 'cinepolis', 'centerplex', 'ingresso'];
-    const moviesOut = [];
-
-    // Limita a 14 filmes principais em cartaz para manter poucas chamadas e evitar rate limit
-    for (const ev of events.slice(0, 14)) {
-      const eventId = ev?.id;
-      const title = ev?.title || ev?.originalTitle;
-      if (!eventId || !title) continue;
-
-      const byCinema = new Map();
-
-      // Consulta sessões de hoje (e amanhã quando disponível) nas parcerias ativas
-      for (const dateStr of [today, tomorrow]) {
-        const partnerResults = await Promise.all(
-          partnerships.map((p) =>
-            fetchJsonSafe(
-              `${INGRESSO_BASE}/sessions/city/${cityId}/event/${eventId}/partnership/${p}?date=${dateStr}`
-            ).catch(() => null)
-          )
-        );
-
-        for (const payload of partnerResults) {
-          if (!payload) continue;
-          const daysArr = Array.isArray(payload) ? payload : [payload];
-          for (const dayBlock of daysArr) {
-            const theaters = dayBlock?.theaters || [];
-            for (const th of theaters) {
-              const verified = mapTheaterToVerifiedCinema(th?.name);
-              if (!verified) continue;
-
-              if (!byCinema.has(verified.id)) {
-                byCinema.set(verified.id, {
-                  cinemaId: verified.id,
-                  name: verified.name,
-                  venue: verified.venue,
-                  sessions: [],
-                });
-              }
-
-              const rooms = th?.rooms || [];
-              for (const room of rooms) {
-                const roomName = room?.name || '';
-                const sessions = room?.sessions || [];
-                for (const s of sessions) {
-                  const timeStr = s?.time || (s?.date?.hour ? String(s.date.hour) : '');
-                  if (!timeStr) continue;
-                  const typesArr = Array.isArray(s?.types)
-                    ? s.types.map((t) => t?.alias || t?.name || t).filter(Boolean)
-                    : [];
-                  const formatStr = typesArr.join(' • ');
-                  const checkoutUrl =
-                    s?.siteURL ||
-                    ev?.siteURL ||
-                    `https://www.ingresso.com/fortaleza/home/filmes?q=${encodeURIComponent(title)}`;
-
-                  const entry = byCinema.get(verified.id);
-                  const dedupKey = `${dateStr}-${timeStr}-${roomName}-${formatStr}`;
-                  if (!entry.sessions.some((x) => x._k === dedupKey)) {
-                    entry.sessions.push({
-                      _k: dedupKey,
-                      date: dateStr,
-                      isTomorrow: dateStr === tomorrow,
-                      time: timeStr.slice(0, 5),
-                      room: roomName,
-                      format: formatStr,
-                      buyUrl: checkoutUrl,
-                    });
-                  }
-                }
-              }
-            }
+    // Consulta sessões de hoje e amanhã rede por rede para TODOS os eventos
+    const eventTargets = events.length > 0 ? events : [{ id: null, title: '' }];
+    for (const dateStr of [today, tomorrow]) {
+      for (const ev of eventTargets) {
+        for (const p of partnerships) {
+          const url = ev?.id
+            ? `${INGRESSO_BASE}/sessions/city/${cityId}/event/${ev.id}/partnership/${p}?date=${dateStr}`
+            : `${INGRESSO_BASE}/sessions/city/${cityId}/partnership/${p}?date=${dateStr}`;
+          const payload = await fetchJsonSafe(url).catch(() => null);
+          if (payload) {
+            collectSessionsFromPayload(payload, dateStr, ev?.title || '', byCinemaMap, movieMetaMap, ev);
           }
         }
       }
+    }
 
-      const cinemasList = Array.from(byCinema.values()).map((c) => ({
+    const moviesOut = Array.from(movieMetaMap.values()).map((m) => {
+      const cinemasList = Array.from(m.byCinema.values()).map((c) => ({
         ...c,
-        sessions: c.sessions.map(({ _k, ...rest }) => rest),
+        sessions: c.sessions
+          .sort((a, b) => String(a.time).localeCompare(String(b.time)))
+          .map(({ _k, ...rest }) => rest),
       }));
-
       const totalSessions = cinemasList.reduce((acc, c) => acc + c.sessions.length, 0);
-
-      moviesOut.push({
-        ingressoId: String(eventId),
-        title: String(title),
-        originalTitle: ev?.originalTitle || String(title),
-        year: ev?.premiereDate?.year ? Number(ev.premiereDate.year) : null,
-        ratingAge: ev?.contentRating ? String(ev.contentRating) : null,
-        durationMin: ev?.duration ? Number(ev.duration) : null,
-        ingressoUrl:
-          ev?.siteURL ||
-          `https://www.ingresso.com/fortaleza/home/filmes?q=${encodeURIComponent(String(title))}`,
+      return {
+        ingressoId: m.ingressoId,
+        title: m.title,
+        originalTitle: m.originalTitle,
+        year: m.year,
+        ratingAge: m.ratingAge,
+        durationMin: m.durationMin,
+        ingressoUrl: m.ingressoUrl,
         cinemasCount: cinemasList.length,
         totalSessions,
         cinemas: cinemasList,
-      });
-    }
+      };
+    });
 
-    // Ordenação padrão: filmes com mais sessões/cinemas primeiro
     moviesOut.sort((a, b) => b.totalSessions - a.totalSessions || b.cinemasCount - a.cinemasCount);
 
     if (moviesOut.length === 0) {
-      throw new Error('Nenhum filme mapeado para Fortaleza');
+      throw new Error('Nenhum filme retornado pelo Ingresso.com para Fortaleza');
     }
 
-    res.setHeader('Cache-Control', 's-maxage=7200, stale-while-revalidate=14400');
+    res.setHeader('Cache-Control', 's-maxage=3600, stale-while-revalidate=7200');
     return res.status(200).json({
       ok: true,
       mode: 'live',
@@ -306,12 +359,10 @@ export default async function handler(req, res) {
       today,
       tomorrow,
       updatedAtIso: new Date().toISOString(),
-      cinemas: FORTALEZA_CINEMAS.map(({ matchTokens, partnerships: _p, ...clean }) => clean),
+      cinemas: FORTALEZA_CINEMAS.map(({ matchTokens, ...clean }) => clean),
       movies: moviesOut,
     });
   } catch (err) {
-    // Plano B automático: devolve lista oficial dos 10 cinemas de Fortaleza com links verificados
-    // para o frontend combinar com TMDB now_playing (região BR)
     res.setHeader('Cache-Control', 's-maxage=1800, stale-while-revalidate=3600');
     return res.status(200).json({
       ok: false,
@@ -320,9 +371,9 @@ export default async function handler(req, res) {
       city: 'Fortaleza',
       today,
       tomorrow,
-      reason: err?.message || 'API do Ingresso.com indisponível',
+      reason: err?.message || 'Fonte do Ingresso.com indisponível no momento',
       updatedAtIso: new Date().toISOString(),
-      cinemas: FORTALEZA_CINEMAS.map(({ matchTokens, partnerships: _p, ...clean }) => clean),
+      cinemas: FORTALEZA_CINEMAS.map(({ matchTokens, ...clean }) => clean),
       movies: [],
     });
   }
