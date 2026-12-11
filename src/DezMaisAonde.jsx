@@ -541,10 +541,41 @@ export default function DezMaisAonde() {
     }
   };
 
+  const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
+
+  const isOlderThanSixHours = (isoString) => {
+    if (!isoString) return true;
+    const parsed = new Date(isoString).getTime();
+    if (isNaN(parsed)) return true;
+    return Date.now() - parsed >= SIX_HOURS_MS;
+  };
+
+  // Dispara sincronização em segundo plano se os dados tiverem >= 6h (sem travar a UI)
+  const checkAndRefreshAllIfStale = () => {
+    if (isOlderThanSixHours(jwCache.updatedAtIso || state.lastUpdatedIso)) {
+      syncJustWatchRankings(true);
+    }
+    if (isOlderThanSixHours(cinemasCache.updatedAtIso)) {
+      syncFortalezaCinemas(true);
+    }
+  };
+
+  // Ao abrir o app e a cada 6 horas com o app aberto
   useEffect(() => {
-    syncJustWatchRankings(false);
-    syncFortalezaCinemas(false);
+    checkAndRefreshAllIfStale();
+    const intervalId = setInterval(() => {
+      syncJustWatchRankings(true);
+      syncFortalezaCinemas(true);
+    }, SIX_HOURS_MS);
+    return () => clearInterval(intervalId);
   }, []);
+
+  // Ao entrar na aba "Nos Cinemas", checa se os dados do cinema têm mais de 6 horas e atualiza em segundo plano
+  useEffect(() => {
+    if (activeTab === 'cinemas' && isOlderThanSixHours(cinemasCache.updatedAtIso)) {
+      syncFortalezaCinemas(true);
+    }
+  }, [activeTab]);
 
   const packageCodeToPlatform = useMemo(() => {
     const codes = jwCache.packageCodes || { netflix: 'nfx', prime: 'amp', apple: 'atp', paramount: 'pmp' };
@@ -1167,7 +1198,14 @@ export default function DezMaisAonde() {
     setSearchQuery('');
   };
 
+  const [clockTick, setClockTick] = useState(0);
+  useEffect(() => {
+    const tId = setInterval(() => setClockTick((c) => c + 1), 60 * 1000);
+    return () => clearInterval(tId);
+  }, []);
+
   const formatHoursAgo = (iso) => {
+    void clockTick;
     if (!iso) return 'Atualizado recentemente';
     const diffMs = Math.max(0, Date.now() - new Date(iso).getTime());
     const hours = Math.floor(diffMs / (1000 * 60 * 60));
