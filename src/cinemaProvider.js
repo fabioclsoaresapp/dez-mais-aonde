@@ -86,6 +86,25 @@ export const VERIFIED_FORTALEZA_CINEMAS = [
 ];
 
 export async function fetchFortalezaCinemasData(tmdbApiKey) {
+  // Busca também o Top 5 em cartaz no mundo (TMDB now_playing) para o comparativo lado a lado Fortaleza/Brasil vs Mundo
+  let worldNowPlaying = [];
+  try {
+    const worldRes = await fetch(
+      `https://api.themoviedb.org/3/movie/now_playing?api_key=${tmdbApiKey}&language=pt-BR&page=1`
+    );
+    if (worldRes.ok) {
+      const worldJson = await worldRes.json();
+      worldNowPlaying = (worldJson.results || [])
+        .filter((m) => m.id && m.title)
+        .slice(0, 5)
+        .map((m) => ({
+          id: m.id,
+          title: m.title,
+          year: m.release_date ? Number(String(m.release_date).slice(0, 4)) : null,
+        }));
+    }
+  } catch {}
+
   // 1. Chama exclusivamente /api/cinemas (nunca chama Ingresso.com direto do navegador)
   try {
     const res = await fetch('/api/cinemas');
@@ -98,6 +117,7 @@ export async function fetchFortalezaCinemasData(tmdbApiKey) {
           updatedAtIso: json.updatedAtIso || new Date().toISOString(),
           cinemas: VERIFIED_FORTALEZA_CINEMAS,
           movies: json.movies,
+          worldMovies: worldNowPlaying,
         };
       }
     }
@@ -139,5 +159,6 @@ export async function fetchFortalezaCinemasData(tmdbApiKey) {
     updatedAtIso: new Date().toISOString(),
     cinemas: VERIFIED_FORTALEZA_CINEMAS,
     movies: planBMovies,
+    worldMovies: worldNowPlaying,
   };
 }
